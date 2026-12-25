@@ -11,17 +11,27 @@ highlight box over the preview.
 app you're working in used to bury the coach tab — no way to type a goal
 or read the next step. So the coach now pops out: **Open floating coach**
 opens an always-on-top mini panel via Document Picture-in-Picture
-(Chrome/Edge) that stays over any app — goal input ("Walk me through
-this…"), Start/Stop guiding, Ask box, big current step, step badge,
-"🎯 Click: <button>" target chip, status pill, Speak toggle, and
-Share/Pause/Stop. It also tries to open automatically when sharing starts
+(Chrome/Edge) that stays over any app. **The floating panel is the one
+prompt panel** — goal input ("Walk me through this…") and the Ask box
+live there, not duplicated on the main page (which keeps the big
+preview, status, step display and Settings; a backup prompt box only
+appears on the main page if the panel cannot open, e.g. popups blocked).
+The panel shows the **live shared screen at the top with the gold
+highlight drawn on it**, then Start/Stop guiding, big current step,
+step badge, "🎯 Click: <button>" target chip, status pill, Speak
+toggle, and Share/Pause/Stop. In PiP the preview is the same
+`MediaStream` as the main page; the popup fallback cannot share a
+stream across windows, so the main page sends it throttled frame
+snapshots (~2fps, 480px JPEG) via `postMessage` — same device, same
+origin, nothing stored. When nothing is shared the panel preview shows
+a "Nothing shared yet" empty state, not a black void. It also tries to open automatically when sharing starts
 (the share picker can consume the user gesture PiP needs; if refused, the
 button pulses and one click opens it). Browsers without Document PiP get
 the same panel as a `panel.html` popup synced by `postMessage`, with a
 plain note if the popup is blocked. Either way the main page is the
 single source of truth — the panel is a stateless remote control holding
-no key. The gold highlight still draws over the main-page preview; the
-panel shows the step text and target button name. The floating panel
+no key. The gold highlight draws over both the main-page preview and
+the panel's live preview, synced from one `showHighlight`. The floating panel
 itself may be visible in a whole-screen share, so both system prompts
 instruct the brain to ignore it (and not treat its text changing as a
 user screen change). The desktop app excludes its panel from capture
@@ -106,8 +116,10 @@ sharing. No serverless functions, no rewrites needed (single page).
   Manual Ask always works.
 - Voice uses the browser's `speechSynthesis`; available voices vary.
 - Document Picture-in-Picture needs Chrome/Edge and a user gesture;
-  other browsers get the popup panel (not always-on-top), and popup
-  blockers must allow this site. The panel is visible in whole-screen
+  other browsers get the popup panel (not always-on-top; its preview is
+  ~2fps snapshots rather than live video), and popup blockers must allow
+  this site — if the panel can't open at all, a backup prompt box
+  appears on the main page so prompting still works. The panel is visible in whole-screen
   shares — the brain is prompted to ignore it, but sharing a single
   window avoids it entirely.
 - Screen sharing needs a desktop browser (Chrome/Edge/Firefox); mobile

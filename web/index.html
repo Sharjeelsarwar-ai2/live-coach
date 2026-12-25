@@ -71,7 +71,7 @@
     <article class="card reveal d1">
       <span class="card-icon gold"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="6" width="17" height="12" rx="2.5" stroke="currentColor" stroke-width="2.2"/><path d="m12 9.5 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3Z" fill="currentColor"/></svg></span>
       <h2>Gold highlight</h2>
-      <p>Every step can point: a thick gold box and label over your shared preview, naming the exact button — so voice and vision agree.</p>
+      <p>Every step can point: a thick gold box and label over your shared preview <em>and</em> inside the floating coach panel, naming the exact button — so voice and vision agree wherever you're looking.</p>
     </article>
     <article class="card reveal d2">
       <span class="card-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 10v4h3.5L13 18.5v-13L7.5 10H4Z" fill="currentColor"/><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
@@ -137,21 +137,19 @@
             <span class="switch" aria-hidden="true"></span> Speak steps
           </label>
         </div>
-        <p class="honest-note"><strong>Working in another app?</strong> Press <b>Open floating coach</b> — a small always-on-top panel (Chrome/Edge) stays over any app, so you can type “Walk me through this…”, start guiding, ask, and read each step without coming back to this tab. It also tries to open by itself when sharing starts.</p>
-        <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over this preview — the floating panel shows the step and the name of the button to click. The floating panel itself may be visible in the shared frame; Mica is told to ignore it. (The desktop app excludes its panel from capture.)</p>
+        <p class="honest-note"><strong>One prompt panel:</strong> the floating coach is where you type “Walk me through this…” and Ask — press <b>Open floating coach</b> and the small always-on-top panel (Chrome/Edge) stays over any app with your live shared screen, the gold highlight, and each step. It also tries to open by itself when sharing starts. This page keeps the big preview, status and Settings.</p>
+        <p class="honest-note"><button id="fallbackLink" class="link-btn" type="button">Can't open the floating panel?</button> A backup prompt box will appear here instead — only if you need it.</p>
+        <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over the preview here and inside the floating panel, next to the step and the name of the button to click. The floating panel itself may be visible in the shared frame; Mica is told to ignore it. (The desktop app excludes its panel from capture.)</p>
       </div>
 
       <!-- Controls -->
       <div class="controls-col">
         <div class="guide-card">
           <div class="guide-head">
-            <h3>Guide me</h3>
+            <h3>Guidance</h3>
             <span id="stepBadge" class="step-badge" hidden>Step 0</span>
           </div>
-          <label class="field-label" for="goalInput">Your goal — say it once</label>
-          <input id="goalInput" type="text" placeholder="e.g. Guide me through these settings" autocomplete="off">
-          <button id="guideBtn" class="btn btn-gold btn-block" type="button">Start guiding</button>
-          <p id="guideStatus" class="guide-status" role="status">Type a goal, then Start guiding. Sharing begins automatically.</p>
+          <p id="guideStatus" class="guide-status" role="status">Open the floating coach, type your goal there, then Start guiding. Sharing begins automatically.</p>
           <div id="stepDots" class="step-dots" aria-hidden="true"></div>
         </div>
 
@@ -163,13 +161,21 @@
           </div>
         </div>
 
-        <form id="askForm" class="ask-form">
-          <label class="field-label" for="askInput">Ask manually, anytime</label>
-          <div class="ask-row">
-            <input id="askInput" type="text" placeholder="What should I click next?" autocomplete="off">
-            <button class="btn btn-emerald" type="submit" id="askBtn">Ask</button>
-          </div>
-        </form>
+        <!-- Backup prompt box: hidden by default. The floating panel is the
+             one prompt panel; this only appears if it can't open. -->
+        <div id="fallbackPrompt" class="fallback-prompt" hidden>
+          <p class="fallback-note"><strong>Backup prompt box.</strong> The floating panel couldn't open, so prompt from here instead. Allow popups for this site (or use Chrome/Edge) to get the always-on-top panel.</p>
+          <label class="field-label" for="goalInput">Your goal — say it once</label>
+          <input id="goalInput" type="text" placeholder="e.g. Guide me through these settings" autocomplete="off">
+          <button id="guideBtn" class="btn btn-gold btn-block" type="button">Start guiding</button>
+          <form id="askForm" class="ask-form">
+            <label class="field-label" for="askInput">Ask manually, anytime</label>
+            <div class="ask-row">
+              <input id="askInput" type="text" placeholder="What should I click next?" autocomplete="off">
+              <button class="btn btn-emerald" type="submit" id="askBtn">Ask</button>
+            </div>
+          </form>
+        </div>
 
         <details class="settings" id="settingsBox">
           <summary>Settings — Gemini key &amp; model</summary>
@@ -208,7 +214,7 @@
       <li class="reveal d2"><strong>Nothing stored.</strong> No server, no account, no recordings. Frames exist in memory for one request, then they're gone.</li>
       <li class="reveal d3"><strong>Key stays local.</strong> Your Gemini key lives in this browser's localStorage and goes only to Google. Remove it anytime in Settings.</li>
       <li class="reveal"><strong>Pause or stop instantly.</strong> Pause freezes guidance; Stop ends the share and clears the stream immediately.</li>
-      <li class="reveal d2"><strong>Floating panel, same rules.</strong> The always-on-top coach panel is just a remote control for this page — it holds no key and sends nothing itself. It may appear in the shared frame, and the coach is instructed to ignore it.</li>
+      <li class="reveal d2"><strong>Floating panel, same rules.</strong> The always-on-top coach panel is the one prompt panel and a remote control for this page — it holds no key and sends nothing to any server. Its live preview is your stream on this device (the popup fallback gets small frame snapshots from this page, still only on this device). It may appear in the shared frame, and the coach is instructed to ignore it.</li>
       <li class="reveal d1"><strong>Keep secrets off-screen.</strong> Don't share passwords or banking while asking — and note Google may use free-tier content to improve its products.</li>
     </ul>
   </section>
@@ -228,6 +234,16 @@
       <div class="fp-title"><strong>Live Coach</strong><span data-fp="brain">Demo mode</span></div>
       <span class="status-pill idle fp-pill" data-fp="pill" role="status"><span class="pill-dot"></span><span data-fp="status">Not sharing</span></span>
     </header>
+    <div class="fp-preview" data-fp="previewWrap" aria-label="Your shared screen, live">
+      <video data-fp="video" autoplay muted playsinline></video>
+      <img data-fp="frame" alt="" hidden>
+      <div class="fp-preview-empty" data-fp="previewEmpty">
+        <span class="empty-ring" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="2"/><path d="M9 21h6M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="11" r="2.6" fill="currentColor"/></svg></span>
+        <p><strong>Nothing shared yet</strong></p>
+        <p class="muted">Press <b>Share</b> below and pick a window or your whole screen. Your screen and the gold highlight will show here.</p>
+      </div>
+      <div class="highlight fp-highlight" data-fp="highlight" hidden><span class="highlight-label" data-fp="highlightLabel"></span></div>
+    </div>
     <div class="fp-meta">
       <span class="step-badge" data-fp="step" hidden>Step 0</span>
       <span class="fp-target" data-fp="target" hidden></span>
@@ -256,7 +272,7 @@
         <span class="switch" aria-hidden="true"></span> Speak
       </label>
     </div>
-    <p class="fp-note">Gold highlight is drawn on the main page preview — here you get the step and the button name. Keep this panel wherever it's handy; it stays on top.</p>
+    <p class="fp-note">Your live screen and the gold highlight show at the top of this panel. Keep it wherever it's handy; it stays on top.</p>
   </div>
 </template>
 

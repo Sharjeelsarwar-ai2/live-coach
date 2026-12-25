@@ -8,8 +8,12 @@
    desktop — change detection + preview highlight is the honest web route.
    Floating panel: Document Picture-in-Picture always-on-top mini coach
    (Chrome/Edge) so the user can prompt/read steps over any app, with a
-   panel.html popup + postMessage fallback. This page stays the single
-   source of truth; the panel is a stateless remote control. */
+   panel.html popup + postMessage fallback. The floating panel is THE one
+   prompt panel (goal + Ask live there; the main page only grows a backup
+   prompt box if the panel cannot open) and it shows the live shared
+   screen with the gold highlight: PiP shares the MediaStream directly,
+   the popup gets throttled ~2fps frame snapshots. This page stays the
+   single source of truth; the panel is a stateless remote control. */
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -24,6 +28,7 @@ const els = {
   keyInput: $("keyInput"), modelInput: $("modelInput"), maxStepsInput: $("maxStepsInput"),
   settingsStatus: $("settingsStatus"), activityLog: $("activityLog"),
   previewCaption: $("previewCaption"), floatBtn: $("floatBtn"),
+  fallbackPrompt: $("fallbackPrompt"), fallbackLink: $("fallbackLink"),
   panelTemplate: $("panelTemplate"),
 };
 
@@ -41,7 +46,7 @@ const state = {
   lastCallAt: 0, lastSentThumb: null, prevThumb: null,
   lastMoveAt: 0, pendingChange: false, pollTimer: null,
   demoAskCount: 0, manualSuspendUntil: 0,
-  statusMode: "idle", statusText: "Not sharing", targetLabel: "",
+  statusMode: "idle", statusText: "Not sharing", targetLabel: "", highlight: null,
 };
 
 const settings = {
@@ -100,17 +105,20 @@ function say(text, { speak = true } = {}) {
   }
 }
 function showHighlight(h) {
+  state.highlight = h || null;
   state.targetLabel = h && h.label ? h.label : "";
-  if (!h) { els.highlight.hidden = true; syncPanel(); return; }
+  if (!h) { els.highlight.hidden = true; syncPanel(); sendFrameToPopup(); return; }
+  const pct = highlightPercent(h);
   els.highlight.hidden = false;
-  els.highlight.style.left = (h.x / 10) + "%";
-  els.highlight.style.top = (h.y / 10) + "%";
-  els.highlight.style.width = (h.w / 10) + "%";
-  els.highlight.style.height = (h.h / 10) + "%";
+  els.highlight.style.left = pct.left;
+  els.highlight.style.top = pct.top;
+  els.highlight.style.width = pct.width;
+  els.highlight.style.height = pct.height;
   els.highlight.classList.toggle("flip", h.y < 90);
   els.highlightLabel.textContent = h.label || "Click here";
   els.highlightLabel.style.display = h.label ? "" : "none";
   syncPanel();
+  sendFrameToPopup(); // popup overlay moves with the highlight immediately
 }
 function setBusy(b) { state.busy = b; els.thinking.hidden = !b; refreshChrome(); }
 
@@ -520,7 +528,23 @@ function makeSnapshot(s, ui) {
     brainLabel: ui.brainLabel || "", reply: ui.reply || "",
     guideStatus: ui.guideStatus || "", goal: ui.goal || "",
     speak: !!ui.speak, targetLabel: ui.targetLabel || "",
+    highlight: ui.highlight || null,
+    previewEmpty: !s.sharing,
   };
+}
+function highlightPercent(h) {
+  if (!h) return null;
+  return { left: (h.x / 10) + "%", top: (h.y / 10) + "%",
+           width: (h.w / 10) + "%", height: (h.h / 10) + "%",
+           flip: h.y < 90, label: h.label || "Click here" };
+}
+function makeFrameMessage(frame, highlight, width, height) {
+  return { type: "livecoach-frame", frame: frame || null,
+           highlight: highlight || null,
+           width: width || 0, height: height || 0 };
+}
+function shouldSendPanelFrame(s, popupOpen) {
+  return !!(popupOpen && s.sharing && !s.paused);
 }
 function normalizePanelAction(action, payload) {
   const p = payload || {};
@@ -542,7 +566,7 @@ function panelSnapshot() {
     reply: els.coachReply.textContent,
     guideStatus: els.guideStatus.textContent,
     goal: els.goal.value, speak: els.speakToggle.checked,
-    targetLabel: state.targetLabel,
+    targetLabel: state.targetLabel, highlight: state.highlight,
   });
 }
 function renderPanelRefs(refs, snap) {
@@ -565,6 +589,28 @@ function renderPanelRefs(refs, snap) {
   refs.pause.textContent = snap.paused ? "Resume" : "Pause";
   refs.stop.disabled = !snap.sharing;
   if (doc.activeElement !== refs.speak) refs.speak.checked = snap.speak;
+  renderPanelPreview(refs, snap);
+}
+function applyHighlightOverlay(box, label, h) {
+  if (!box) return;
+  if (!h) { box.hidden = true; return; }
+  const pct = highlightPercent(h);
+  box.hidden = false;
+  box.style.left = pct.left; box.style.top = pct.top;
+  box.style.width = pct.width; box.style.height = pct.height;
+  box.classList.toggle("flip", pct.flip);
+  if (label) {
+    label.textContent = pct.label;
+    label.style.display = h.label ? "" : "none";
+  }
+}
+function renderPanelPreview(refs, snap) {
+  // PiP panel: live <video> fed by the same MediaStream (attached in
+  // syncPanel). Empty state instead of a black void when not sharing.
+  if (refs.previewEmpty) refs.previewEmpty.hidden = !snap.previewEmpty;
+  if (refs.video) refs.video.hidden = !!snap.previewEmpty;
+  if (refs.frame) refs.frame.hidden = true; // popup-only element
+  applyHighlightOverlay(refs.highlight, refs.highlightLabel, snap.highlight);
 }
 function panelIsOpen() {
   return !!((pipWin && !pipWin.closed) || (popupWin && !popupWin.closed));
@@ -574,20 +620,64 @@ function syncPanel() {
   if (popupWin && popupWin.closed) popupWin = null;
   if (!panelIsOpen()) { stopPanelSyncTimer(); updateFloatBtn(); return; }
   const snap = panelSnapshot();
-  if (pipRefs) renderPanelRefs(pipRefs, snap);
+  if (pipRefs) {
+    renderPanelRefs(pipRefs, snap);
+    attachPipStream();
+  }
   if (popupWin && !popupWin.closed) {
     try { popupWin.postMessage({ type: "livecoach-state", snapshot: snap }, window.location.origin); }
     catch (_) { /* popup navigated away; closed-check cleans up */ }
   }
   updateFloatBtn();
 }
+function attachPipStream() {
+  const v = pipRefs && pipRefs.video;
+  if (!v) return;
+  if (v.srcObject !== state.stream) v.srcObject = state.stream;
+  if (!state.stream) return;
+  if (state.paused) { if (!v.paused) v.pause(); }
+  else if (v.paused) v.play().catch(() => {});
+}
+/* Popup fallback cannot share a MediaStream across windows, so the main
+   page sends throttled frame snapshots (~2fps, 480px, JPEG 0.6) while
+   the popup is open and sharing. Same device, same origin, nothing stored. */
+let panelFrameTimer = null;
+const panelFrameCanvas = document.createElement("canvas");
+function capturePanelFrame() {
+  const v = els.video;
+  if (!v.videoWidth) return null;
+  const w = Math.min(480, v.videoWidth);
+  const h = Math.max(1, Math.round(w * v.videoHeight / v.videoWidth));
+  panelFrameCanvas.width = w; panelFrameCanvas.height = h;
+  panelFrameCanvas.getContext("2d").drawImage(v, 0, 0, w, h);
+  return { frame: panelFrameCanvas.toDataURL("image/jpeg", 0.6), width: w, height: h };
+}
+function sendFrameToPopup() {
+  if (!popupWin || popupWin.closed) return;
+  if (!shouldSendPanelFrame(state, true)) return;
+  const shot = capturePanelFrame();
+  if (!shot) return;
+  try {
+    popupWin.postMessage(
+      makeFrameMessage(shot.frame, state.highlight, shot.width, shot.height),
+      window.location.origin);
+  } catch (_) { /* popup navigated away; closed-check cleans up */ }
+}
+function startPanelFrameTimer() {
+  if (!panelFrameTimer) panelFrameTimer = setInterval(sendFrameToPopup, 500);
+}
+function stopPanelFrameTimer() {
+  if (panelFrameTimer) { clearInterval(panelFrameTimer); panelFrameTimer = null; }
+}
 function startPanelSyncTimer() {
   // Catches guide-status/log text changes that don't route through
   // refreshChrome, and notices the panel being closed.
   if (!panelSyncTimer) panelSyncTimer = setInterval(syncPanel, 600);
+  startPanelFrameTimer();
 }
 function stopPanelSyncTimer() {
   if (panelSyncTimer) { clearInterval(panelSyncTimer); panelSyncTimer = null; }
+  stopPanelFrameTimer();
 }
 function updateFloatBtn() {
   const open = panelIsOpen();
@@ -636,7 +726,7 @@ function wirePanelRefs(refs) {
   refs.speak.addEventListener("change", () => handlePanelAction("speak", { speak: refs.speak.checked }));
 }
 async function openPipPanel() {
-  const win = await window.documentPictureInPicture.requestWindow({ width: 400, height: 640 });
+  const win = await window.documentPictureInPicture.requestWindow({ width: 420, height: 640 });
   pipWin = win;
   // Carry this page's styles + fonts into the PiP document.
   document.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
@@ -650,6 +740,15 @@ async function openPipPanel() {
   pipRefs = {};
   win.document.querySelectorAll("[data-fp]").forEach((el) => { pipRefs[el.dataset.fp] = el; });
   wirePanelRefs(pipRefs);
+  if (pipRefs.video && pipRefs.previewWrap) {
+    // Match the preview box to the stream's real aspect so the % highlight
+    // overlay lands exactly (no letterbox offset).
+    pipRefs.video.addEventListener("loadedmetadata", () => {
+      const v = pipRefs.video;
+      if (v.videoWidth && v.videoHeight)
+        pipRefs.previewWrap.style.aspectRatio = v.videoWidth + " / " + v.videoHeight;
+    });
+  }
   win.addEventListener("pagehide", () => {
     if (pipWin === win) { pipWin = null; pipRefs = null; }
     syncPanel();
@@ -660,12 +759,13 @@ async function openPipPanel() {
   return true;
 }
 function openPopupPanel() {
-  popupWin = window.open("panel.html", "liveCoachPanel", "popup,width=420,height=680");
+  popupWin = window.open("panel.html", "liveCoachPanel", "popup,width=440,height=720");
   if (!popupWin) {
     popupWin = null;
     els.floatBtn.classList.add("attention");
     setTimeout(() => els.floatBtn.classList.remove("attention"), 3600);
-    log("Your browser blocked the floating coach popup. Allow popups for this site, then press Open floating coach again.");
+    showFallbackPrompt();
+    log("Your browser blocked the floating coach popup. Allow popups for this site, then press Open floating coach again — or use the backup prompt box that just appeared.");
     say("I couldn't open the floating coach — your browser blocked the popup. Allow popups for this site, then press Open floating coach. In Chrome or Edge it opens as an always-on-top panel instead.", { speak: false });
     return false;
   }
@@ -699,6 +799,11 @@ function closeFloatingPanel() {
   if (popupWin && !popupWin.closed) popupWin.close();
   pipWin = null; pipRefs = null; popupWin = null;
   stopPanelSyncTimer(); updateFloatBtn();
+}
+function showFallbackPrompt() {
+  // One prompt panel by default (the floating popup); this backup only
+  // appears when the panel cannot open, so nobody is stuck without a prompt.
+  if (els.fallbackPrompt) els.fallbackPrompt.hidden = false;
 }
 async function toggleFloatingPanel() {
   if (panelIsOpen()) closeFloatingPanel();
@@ -776,6 +881,11 @@ function setSpeak(on) {
 }
 els.speakToggle.addEventListener("change", () => setSpeak(els.speakToggle.checked));
 els.floatBtn.addEventListener("click", () => toggleFloatingPanel());
+els.fallbackLink.addEventListener("click", () => {
+  showFallbackPrompt();
+  els.fallbackPrompt.scrollIntoView({ behavior: "smooth", block: "center" });
+  els.goal.focus();
+});
 window.addEventListener("message", onPanelMessage);
 $("saveSettingsBtn").addEventListener("click", saveSettings);
 $("testKeyBtn").addEventListener("click", testKey);

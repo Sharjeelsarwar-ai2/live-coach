@@ -150,17 +150,21 @@ Gemini key stored only in your browser.
 
 - **Floating coach panel** — press **Open floating coach** and the coach
   pops into a small always-on-top window (Document Picture-in-Picture,
-  Chrome/Edge) that stays over any app: type "Walk me through this…",
-  start guiding, ask, and read each step without returning to the tab.
-  It tries to open automatically when sharing starts; browsers without
-  Document PiP get the same panel as a synced popup. The panel is a
-  stateless remote control — the main page holds all state and the key.
-  It may appear in a whole-screen share; the brain is instructed to
-  ignore it.
+  Chrome/Edge) that stays over any app. It is the **one prompt panel**:
+  type "Walk me through this…", start guiding, and ask there — the main
+  page keeps the big preview, status and Settings (a backup prompt box
+  only appears there if the panel cannot open). The panel shows your
+  **live shared screen with the gold highlight on it** above each step,
+  so you see exactly what to click without returning to the tab. It
+  tries to open automatically when sharing starts; browsers without
+  Document PiP get the same panel as a synced popup (preview via ~2fps
+  frame snapshots from the main page). The panel is a stateless remote
+  control — the main page holds all state and the key. It may appear in
+  a whole-screen share; the brain is instructed to ignore it.
 - **Honest web limits** — no click detection outside the page and no
   drawing on the real desktop: change detection drives auto-guidance and
-  the highlight sits over the preview (the panel shows the step + target
-  button name). The desktop app in `app/` remains the full-featured
+  the highlight sits over the preview on the main page and in the
+  floating panel. The desktop app in `app/` remains the full-featured
   version: real click watching, on-screen overlay highlight, and a panel
   excluded from capture.
 

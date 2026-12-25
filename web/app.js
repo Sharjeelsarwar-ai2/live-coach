@@ -1,0 +1,573 @@
+"use strict";
+/* Live Coach — web version.
+   Brain: Gemini vision through the visitor's OWN free AI Studio key
+   (localStorage only, sent only to Google). No Live Coach server.
+   Auto-guidance: significant-change detection on a downscaled thumbnail
+   + ~1s settle debounce + 4s cooldown + max-steps quota guard.
+   A browser cannot see clicks outside this page or draw on the real
+   desktop — change detection + preview highlight is the honest web route. */
+
+const $ = (id) => document.getElementById(id);
+const els = {
+  video: $("preview"), empty: $("previewEmpty"), highlight: $("highlight"),
+  highlightLabel: $("highlightLabel"), thinking: $("thinking"),
+  statusPill: $("statusPill"), statusText: $("statusText"),
+  brainLabel: $("brainLabel"), demoBanner: $("demoBanner"),
+  shareBtn: $("shareBtn"), pauseBtn: $("pauseBtn"), stopBtn: $("stopBtn"),
+  speakToggle: $("speakToggle"), goal: $("goalInput"), guideBtn: $("guideBtn"),
+  guideStatus: $("guideStatus"), stepBadge: $("stepBadge"), stepDots: $("stepDots"),
+  coachReply: $("coachReply"), askForm: $("askForm"), askInput: $("askInput"),
+  keyInput: $("keyInput"), modelInput: $("modelInput"), maxStepsInput: $("maxStepsInput"),
+  settingsStatus: $("settingsStatus"), activityLog: $("activityLog"),
+  previewCaption: $("previewCaption"),
+};
+
+const LS = { key: "livecoach.geminiKey", model: "livecoach.model",
+             speak: "livecoach.speak", maxSteps: "livecoach.maxSteps" };
+const DEFAULT_MODEL = "gemini-3.5-flash-lite";
+const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
+const COOLDOWN_MS = 4000, SETTLE_MS = 1000, POLL_MS = 400;
+const CHANGE_THRESHOLD = 6;      // mean abs diff (0-255) vs last sent frame
+const MOVING_THRESHOLD = 2.5;    // frame-to-frame diff = screen still moving
+
+const state = {
+  stream: null, sharing: false, paused: false, guiding: false, busy: false,
+  step: 0, history: [], lastReply: "", goal: "",
+  lastCallAt: 0, lastSentThumb: null, prevThumb: null,
+  lastMoveAt: 0, pendingChange: false, pollTimer: null,
+  demoAskCount: 0, manualSuspendUntil: 0,
+};
+
+const settings = {
+  get key() { return (localStorage.getItem(LS.key) || "").trim(); },
+  get model() { return (localStorage.getItem(LS.model) || DEFAULT_MODEL).trim() || DEFAULT_MODEL; },
+  get maxSteps() {
+    const n = parseInt(localStorage.getItem(LS.maxSteps) || "30", 10);
+    return Number.isFinite(n) ? Math.min(200, Math.max(1, n)) : 30;
+  },
+};
+
+/* ---------------- UI helpers ---------------- */
+function log(msg) { els.activityLog.textContent = msg; }
+function setStatus(mode, text) {
+  els.statusPill.className = "status-pill " + mode;
+  els.statusText.textContent = text;
+}
+function refreshChrome() {
+  const hasKey = !!settings.key;
+  els.brainLabel.textContent = hasKey ? "Real brain: Gemini (" + settings.model + ")" : "Demo mode";
+  els.brainLabel.classList.toggle("real", hasKey);
+  els.demoBanner.hidden = hasKey;
+  els.shareBtn.disabled = state.sharing;
+  els.pauseBtn.disabled = !state.sharing;
+  els.pauseBtn.textContent = state.paused ? "Resume" : "Pause";
+  els.stopBtn.disabled = !state.sharing;
+  els.guideBtn.textContent = state.guiding ? "Stop guiding" : "Start guiding";
+  els.stepBadge.hidden = state.step === 0 && !state.guiding;
+  els.stepBadge.textContent = "Step " + state.step;
+  renderDots();
+  if (state.guiding) setStatus("guiding", state.busy ? "Guiding — looking…" : "Guiding you");
+  else if (state.paused) setStatus("paused", "Paused");
+  else if (state.sharing) setStatus("sharing", "Sharing");
+  else setStatus("idle", "Not sharing");
+}
+function renderDots() {
+  const total = Math.min(settings.maxSteps, Math.max(state.step, state.guiding ? 5 : 0));
+  els.stepDots.innerHTML = "";
+  for (let i = 1; i <= total; i++) {
+    const d = document.createElement("i");
+    if (i < state.step) d.className = "done";
+    else if (i === state.step) d.className = "now";
+    els.stepDots.appendChild(d);
+  }
+}
+function say(text, { speak = true } = {}) {
+  els.coachReply.textContent = text;
+  if (speak && els.speakToggle.checked && "speechSynthesis" in window) {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text.replace(/^\[Demo\]\s*/, ""));
+    u.rate = 1.0;
+    speechSynthesis.speak(u);
+  }
+}
+function showHighlight(h) {
+  if (!h) { els.highlight.hidden = true; return; }
+  els.highlight.hidden = false;
+  els.highlight.style.left = (h.x / 10) + "%";
+  els.highlight.style.top = (h.y / 10) + "%";
+  els.highlight.style.width = (h.w / 10) + "%";
+  els.highlight.style.height = (h.h / 10) + "%";
+  els.highlight.classList.toggle("flip", h.y < 90);
+  els.highlightLabel.textContent = h.label || "Click here";
+  els.highlightLabel.style.display = h.label ? "" : "none";
+}
+function setBusy(b) { state.busy = b; els.thinking.hidden = !b; refreshChrome(); }
+
+/* ---------------- frame capture + change detection ---------------- */
+const thumbCanvas = document.createElement("canvas");
+thumbCanvas.width = 48; thumbCanvas.height = 27;
+function grabThumb() {
+  const v = els.video;
+  if (!v.videoWidth) return null;
+  const ctx = thumbCanvas.getContext("2d", { willReadFrequently: true });
+  ctx.drawImage(v, 0, 0, 48, 27);
+  const data = ctx.getImageData(0, 0, 48, 27).data;
+  const gray = new Float32Array(48 * 27);
+  for (let i = 0; i < gray.length; i++) {
+    gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
+  }
+  return gray;
+}
+function meanDiff(a, b) {
+  if (!a || !b || a.length !== b.length) return Infinity;
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]);
+  return sum / a.length;
+}
+function captureFrameBase64() {
+  const v = els.video;
+  if (!v.videoWidth) return null;
+  const scale = Math.min(1, 1280 / v.videoWidth);
+  const c = document.createElement("canvas");
+  c.width = Math.round(v.videoWidth * scale);
+  c.height = Math.round(v.videoHeight * scale);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  const url = c.toDataURL("image/jpeg", 0.72);
+  return url.slice(url.indexOf(",") + 1);
+}
+
+/* ---------------- Gemini brain ---------------- */
+const SYSTEM_PROMPT =
+`You are Mica, a friendly live screen coach. You see one screenshot of the user's shared screen and their question. Guide them step by step, like a friend sitting beside them pointing at the screen.
+
+Rules:
+- ONE step at a time. Tell them the single next thing to click or do, then stop.
+- Refer to exact UI labels and positions you can actually see in the frame. Never invent a button, menu or text that is not visible.
+- If you cannot see what they mean, or the screen is unclear, say so plainly and ask them to open the right page. Never guess.
+- Short replies: 1-3 sentences, warm and direct, plain English.
+- If the task looks finished, say so and set done=true.
+- Highlight: when your step points at one visible element, give its bounding box in normalized 0-1000 coordinates relative to the whole frame (x,y = top-left, w,h = size) and a short label. Otherwise highlight=null. Never highlight something you are not sure is there.
+
+Reply with ONLY a JSON object, no markdown fences:
+{"reply": "<what to say>", "highlight": {"x":0,"y":0,"w":0,"h":0,"label":"<short>"} or null, "done": false}`;
+
+const AUTO_SYSTEM_PROMPT =
+`You are Mica, a friendly live screen coach, in AUTO-GUIDANCE mode. The user gave you ONE goal and then just clicks; you watch their shared screen and tell them the single next step each time the screen changes. They do not type prompts between steps.
+
+You are given: the goal, the steps you already gave (numbered), what triggered this look, and one screenshot of their screen right now.
+
+Decide, in this order:
+1. If the goal is visibly complete on this screen: done=true, reply = a short warm confirmation.
+2. If the screen is unchanged from what your last step expected, is still loading, shows something irrelevant to the goal, or they have not acted yet: wait=true and reply="" — stay silent, do not nag, do not repeat yourself.
+3. Otherwise give the SINGLE next step: reply = 1-2 short sentences naming the exact visible UI label to click/do. Never invent a button that is not visible. Never repeat your previous instruction word for word.
+- If they clicked the wrong thing, say what you see and how to get back, no blame.
+- Highlight: bounding box (normalized 0-1000, x,y top-left, w,h size) + short label for the one element to click next, or null. On wait/done, highlight=null.
+
+Reply with ONLY a JSON object, no markdown fences:
+{"reply": "<next step or confirmation or empty>", "highlight": {"x":0,"y":0,"w":0,"h":0,"label":"<short>"} or null, "done": false, "wait": false}`;
+
+function clampHighlight(h) {
+  if (!h || typeof h !== "object") return null;
+  const x = +h.x, y = +h.y, w = +h.w, hh = +h.h;
+  if (![x, y, w, hh].every(Number.isFinite)) return null;
+  const cx = Math.min(Math.max(x, 0), 999), cy = Math.min(Math.max(y, 0), 999);
+  return { x: cx, y: cy,
+           w: Math.min(Math.max(w, 1), 1000 - cx),
+           h: Math.min(Math.max(hh, 1), 1000 - cy),
+           label: String(h.label || "").slice(0, 60) };
+}
+function parseReply(text) {
+  const raw = String(text || "").trim();
+  let cand = raw.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
+  const s = cand.indexOf("{"), e = cand.lastIndexOf("}");
+  if (s >= 0 && e > s) {
+    try {
+      const o = JSON.parse(cand.slice(s, e + 1));
+      if (o && typeof o === "object") {
+        const wait = !!o.wait, reply = String(o.reply || "").trim();
+        if (reply || wait) return { reply, highlight: clampHighlight(o.highlight),
+                                    done: !!o.done, wait };
+      }
+    } catch (_) { /* fall through to plain text */ }
+  }
+  return { reply: raw || "I could not read that screen. Ask me again.",
+           highlight: null, done: false, wait: false };
+}
+function errorMessage(status, bodyText) {
+  const body = String(bodyText || "").toLowerCase();
+  if (status === 429 || body.includes("resource_exhausted") || body.includes("quota"))
+    return "Gemini free quota is used up for now (rate limit). Wait a minute and try again; if it keeps happening, today's free limit for this model may be finished — try the flash-lite model in Settings.";
+  if (status === 400 || status === 401 || status === 403)
+    return "Gemini rejected the API key. Open Settings, check the key was pasted fully (no spaces), or create a new free key at aistudio.google.com/apikey and paste that.";
+  if (status === 404)
+    return "That Gemini model name was not found for your key. Open Settings and use gemini-3.5-flash-lite (free tier), then press Test key.";
+  if (status >= 500)
+    return "Google's Gemini service had a hiccup (server error). Try again in a few seconds.";
+  if (status) return "Gemini returned an error (HTTP " + status + "). Try again; if it repeats, check Settings → Test key.";
+  return "Could not reach Gemini — the internet connection may have cut. Check your connection and try again.";
+}
+async function geminiCall(systemPrompt, userText, frameB64) {
+  const parts = [];
+  if (frameB64) parts.push({ inline_data: { mime_type: "image/jpeg", data: frameB64 } });
+  parts.push({ text: userText });
+  let resp;
+  try {
+    resp = await fetch(API_BASE + "/" + encodeURIComponent(settings.model) + ":generateContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: [{ role: "user", parts }],
+        generationConfig: { temperature: 0.2, maxOutputTokens: 500, responseMimeType: "application/json" },
+      }),
+    });
+  } catch (_) {
+    throw new Error(errorMessage(0));
+  }
+  if (!resp.ok) {
+    let body = "";
+    try { body = await resp.text(); } catch (_) {}
+    throw new Error(errorMessage(resp.status, body));
+  }
+  const data = await resp.json().catch(() => ({}));
+  const text = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+  return parseReply(text.map((p) => p.text || "").join(""));
+}
+
+/* ---------------- demo brain (no key) ---------------- */
+const DEMO_STEPS = [
+  { reply: "[Demo] Step 1: open the app or settings page for your goal, then click the main option you see. In real mode I'd be reading your actual screen here.",
+    highlight: { x: 60, y: 300, w: 220, h: 90, label: "Start here" } },
+  { reply: "[Demo] Step 2: now look for the highlighted control and click it. With a free Gemini key, this box lands on the real button on your screen.",
+    highlight: { x: 620, y: 420, w: 240, h: 100, label: "Click this" } },
+  { reply: "[Demo] Step 3: check the toggle at the top and turn it on. That's the demo flow — add your free key in Settings for real guidance on your screen.",
+    highlight: { x: 700, y: 140, w: 200, h: 80, label: "Toggle" } },
+];
+function demoGuide() {
+  const n = state.history.length;
+  if (n >= DEMO_STEPS.length)
+    return { reply: "[Demo] That was the last demo step — goal complete. Add a free Gemini key in Settings and I'll guide you on your real screen.",
+             highlight: null, done: true, wait: false };
+  const s = DEMO_STEPS[n];
+  return { reply: s.reply, highlight: s.highlight, done: false, wait: false };
+}
+function demoAsk(question) {
+  const s = DEMO_STEPS[Math.min(state.demoAskCount, DEMO_STEPS.length - 1)];
+  state.demoAskCount++;
+  return { reply: "[Demo] You asked: \"" + question + "\" — without a key I can't see your screen, so here's the demo flow. " + s.reply.replace(/^\[Demo\]\s*/, ""),
+           highlight: s.highlight, done: false, wait: false };
+}
+
+/* ---------------- sharing ---------------- */
+async function startSharing() {
+  if (state.sharing) return true;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    say("This browser doesn't support screen sharing. Try Chrome, Edge or Firefox on a desktop.", { speak: false });
+    return false;
+  }
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
+    });
+    state.stream = stream;
+    state.sharing = true;
+    state.paused = false;
+    els.video.srcObject = stream;
+    els.empty.hidden = true;
+    const track = stream.getVideoTracks()[0];
+    if (track) {
+      track.addEventListener("ended", () => stopSharing("Sharing ended from the browser's own stop button."));
+      const label = track.label || "your screen";
+      els.previewCaption.textContent = "Mica can see: " + label + ". Preview stays on this device; only single settled frames are sent.";
+    }
+    log("Sharing started. Nothing is sent until you Ask or a change settles while guiding.");
+    refreshChrome();
+    return true;
+  } catch (err) {
+    const denied = err && (err.name === "NotAllowedError" || err.name === "AbortError");
+    say(denied
+      ? "Sharing was cancelled or denied — that's fine, nothing was captured. Press Share screen when you're ready and pick a window."
+      : "Could not start sharing (" + (err && err.name ? err.name : "unknown error") + "). Try again, or use Chrome/Edge on desktop.",
+      { speak: false });
+    log("Share not started.");
+    refreshChrome();
+    return false;
+  }
+}
+function stopSharing(reason) {
+  stopGuiding(false);
+  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  state.stream = null; state.sharing = false; state.paused = false;
+  els.video.srcObject = null;
+  els.empty.hidden = false;
+  showHighlight(null);
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  els.previewCaption.textContent = "Preview stays on this device. Only single settled frames are ever sent — never a video stream.";
+  if (reason) log(reason);
+  refreshChrome();
+}
+function togglePause() {
+  if (!state.sharing) return;
+  state.paused = !state.paused;
+  if (state.paused) {
+    els.video.pause();
+    if ("speechSynthesis" in window) speechSynthesis.cancel();
+    els.guideStatus.textContent = "Paused — Mica can't see your screen and guidance is frozen. Press Resume to continue.";
+    log("Paused. No frames are captured or sent while paused.");
+  } else {
+    els.video.play().catch(() => {});
+    state.prevThumb = null; state.pendingChange = false;
+    els.guideStatus.textContent = state.guiding ? "Resumed — watching for screen changes…" : "Resumed.";
+    log("Resumed.");
+  }
+  refreshChrome();
+}
+
+/* ---------------- guidance engine ---------------- */
+async function runGuideLook(reason) {
+  if (state.busy || !state.guiding || state.paused || !state.sharing) return;
+  if (state.step >= settings.maxSteps) {
+    stopGuiding(false);
+    say("That's " + settings.maxSteps + " auto steps — the session cap that protects your free quota. Press Start guiding again if you want to keep going.");
+    els.guideStatus.textContent = "Stopped at the max auto steps cap (" + settings.maxSteps + "). Change it in Settings if you like.";
+    return;
+  }
+  setBusy(true);
+  state.lastCallAt = Date.now();
+  const thumb = grabThumb();
+  let result;
+  try {
+    if (!settings.key) {
+      await new Promise((r) => setTimeout(r, 700)); // let the demo feel like a look
+      result = demoGuide();
+    } else {
+      const steps = state.history.map((t, i) => (i + 1) + ". " + t).join("\n");
+      const text = "GOAL: " + state.goal +
+        "\nSTEPS YOU ALREADY GAVE:\n" + (steps || "(none yet — this is step 1)") +
+        "\nTRIGGER: " + reason +
+        "\nHere is their screen now. Decide: done, wait, or the single next step.";
+      result = await geminiCall(AUTO_SYSTEM_PROMPT, text, captureFrameBase64());
+    }
+  } catch (err) {
+    setBusy(false);
+    stopGuiding(false);
+    say(err.message, { speak: false });
+    els.guideStatus.textContent = "Auto-guidance stopped so it doesn't burn quota retrying. Fix the issue, then Start guiding again.";
+    log("Auto-guidance stopped after an error.");
+    refreshChrome();
+    return;
+  }
+  state.lastSentThumb = thumb;
+  state.pendingChange = false;
+  setBusy(false);
+  if (!state.guiding) return; // stopped while looking
+
+  if (result.wait) {
+    els.guideStatus.textContent = "Watching… (screen unchanged or loading — staying silent)";
+    log("Looked (" + reason + ") — coach chose to wait silently.");
+    refreshChrome();
+    return;
+  }
+  if (result.reply && result.reply === state.lastReply) {
+    els.guideStatus.textContent = "Watching… (same step as before — not repeating it)";
+    log("Suppressed an exact repeat of the last step.");
+    refreshChrome();
+    return;
+  }
+  state.step++;
+  state.history.push(result.reply);
+  state.lastReply = result.reply;
+  showHighlight(result.highlight);
+  say(result.reply);
+  if (result.done) {
+    els.guideStatus.textContent = "Goal complete in " + state.step + " step" + (state.step === 1 ? "" : "s") + ". Sharing stays on until you press Stop.";
+    log("Goal complete. Guidance stopped; sharing continues until Stop.");
+    stopGuiding(false);
+  } else {
+    els.guideStatus.textContent = "Step " + state.step + " given. Do it, and I'll watch for the screen to change…";
+    log("Auto step " + state.step + " (" + reason + ").");
+  }
+  refreshChrome();
+}
+
+function pollChanges() {
+  if (!state.guiding || state.paused || !state.sharing || state.busy) return;
+  if (Date.now() < state.manualSuspendUntil) return;
+  const thumb = grabThumb();
+  if (!thumb) return;
+  const now = Date.now();
+  if (state.prevThumb && meanDiff(thumb, state.prevThumb) > MOVING_THRESHOLD) {
+    state.lastMoveAt = now;
+    if (meanDiff(thumb, state.lastSentThumb) > CHANGE_THRESHOLD) state.pendingChange = true;
+  }
+  state.prevThumb = thumb;
+  const settled = now - state.lastMoveAt >= SETTLE_MS;
+  const cooled = now - state.lastCallAt >= COOLDOWN_MS;
+  if (state.pendingChange && settled && cooled) {
+    state.pendingChange = false;
+    runGuideLook("screen changed and settled");
+  }
+}
+
+async function startGuiding() {
+  const goal = els.goal.value.trim();
+  if (!goal) {
+    els.guideStatus.textContent = "Type your goal first — one line is enough, e.g. \"Guide me through these settings\".";
+    els.goal.focus();
+    return;
+  }
+  if (!state.sharing) {
+    const ok = await startSharing();
+    if (!ok) { els.guideStatus.textContent = "Guiding needs sharing first — pick a window or screen to continue."; return; }
+  }
+  if (state.paused) togglePause();
+  state.goal = goal;
+  state.guiding = true;
+  state.step = 0; state.history = []; state.lastReply = "";
+  state.lastSentThumb = null; state.prevThumb = null; state.pendingChange = false;
+  state.lastMoveAt = Date.now(); state.lastCallAt = 0;
+  showHighlight(null);
+  els.guideStatus.textContent = settings.key
+    ? "Guiding: \"" + goal + "\" — looking at your screen now, then watching for changes after each click."
+    : "Demo guiding: \"" + goal + "\" — walking the fixed 3-step demo. Add a free key for real guidance.";
+  log("Auto-guidance started" + (settings.key ? "" : " (demo)") + ".");
+  if (state.pollTimer) clearInterval(state.pollTimer);
+  state.pollTimer = setInterval(pollChanges, POLL_MS);
+  refreshChrome();
+  // First look: give the preview a moment to have a frame.
+  setTimeout(() => { if (state.guiding) runGuideLook("guidance just started"); }, 600);
+}
+function stopGuiding(announce = true) {
+  if (!state.guiding) return;
+  state.guiding = false;
+  state.pendingChange = false;
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  if (announce) {
+    els.guideStatus.textContent = "Guiding stopped. Sharing stays on until you press Stop — or Ask manually anytime.";
+    log("Auto-guidance stopped by you.");
+  }
+  refreshChrome();
+}
+
+/* ---------------- manual ask ---------------- */
+async function manualAsk(question) {
+  if (state.busy) return;
+  if (!state.sharing) {
+    const ok = await startSharing();
+    if (!ok) return;
+  }
+  if (state.paused) { say("We're paused, so I can't see your screen. Press Resume, then ask again.", { speak: false }); return; }
+  state.manualSuspendUntil = Date.now() + 12000; // don't talk over a manual answer
+  setBusy(true);
+  let result;
+  try {
+    if (!settings.key) {
+      await new Promise((r) => setTimeout(r, 600));
+      result = demoAsk(question);
+    } else {
+      const hist = state.history.slice(-4).map((t, i) => "Earlier step: " + t).join("\n");
+      result = await geminiCall(SYSTEM_PROMPT,
+        (state.goal ? "GOAL: " + state.goal + "\n" : "") + (hist ? hist + "\n" : "") + "QUESTION: " + question,
+        captureFrameBase64());
+    }
+  } catch (err) {
+    setBusy(false);
+    say(err.message, { speak: false });
+    log("Ask failed — see Mica's message.");
+    refreshChrome();
+    return;
+  }
+  setBusy(false);
+  state.lastSentThumb = grabThumb();
+  if (result.reply) {
+    if (state.guiding) { state.step++; state.history.push(result.reply); state.lastReply = result.reply; }
+    showHighlight(result.highlight);
+    say(result.reply);
+    log("Answered your Ask" + (settings.key ? " from the latest frame." : " (demo)."));
+  }
+  refreshChrome();
+}
+
+/* ---------------- settings ---------------- */
+function loadSettingsIntoForm() {
+  els.keyInput.value = settings.key;
+  els.modelInput.value = settings.model;
+  els.maxStepsInput.value = settings.maxSteps;
+  const speak = localStorage.getItem(LS.speak);
+  els.speakToggle.checked = speak === null ? true : speak === "1";
+}
+function saveSettings() {
+  const key = els.keyInput.value.trim();
+  const model = els.modelInput.value.trim() || DEFAULT_MODEL;
+  const maxSteps = Math.min(200, Math.max(1, parseInt(els.maxStepsInput.value, 10) || 30));
+  if (key) localStorage.setItem(LS.key, key); else localStorage.removeItem(LS.key);
+  localStorage.setItem(LS.model, model);
+  localStorage.setItem(LS.maxSteps, String(maxSteps));
+  els.maxStepsInput.value = maxSteps;
+  els.settingsStatus.className = "settings-status";
+  els.settingsStatus.textContent = key
+    ? "Saved in this browser only. Real brain: Gemini (" + model + ")."
+    : "Saved. No key — demo mode stays on.";
+  refreshChrome();
+}
+async function testKey() {
+  saveSettings();
+  if (!settings.key) {
+    els.settingsStatus.className = "settings-status err";
+    els.settingsStatus.textContent = "No key entered yet — paste your free key first.";
+    return;
+  }
+  els.settingsStatus.className = "settings-status";
+  els.settingsStatus.textContent = "Testing key…";
+  try {
+    const resp = await fetch(API_BASE + "/" + encodeURIComponent(settings.model) + ":generateContent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: "Reply with: OK" }] }],
+                             generationConfig: { maxOutputTokens: 10 } }),
+    });
+    if (!resp.ok) {
+      let body = ""; try { body = await resp.text(); } catch (_) {}
+      els.settingsStatus.className = "settings-status err";
+      els.settingsStatus.textContent = errorMessage(resp.status, body);
+      return;
+    }
+    els.settingsStatus.textContent = "Key works. Model " + settings.model + " answered — you're ready to guide for real.";
+  } catch (_) {
+    els.settingsStatus.className = "settings-status err";
+    els.settingsStatus.textContent = errorMessage(0);
+  }
+}
+
+/* ---------------- wiring ---------------- */
+els.shareBtn.addEventListener("click", startSharing);
+els.pauseBtn.addEventListener("click", togglePause);
+els.stopBtn.addEventListener("click", () => stopSharing("Sharing stopped. Stream cleared, nothing stored."));
+els.guideBtn.addEventListener("click", () => (state.guiding ? stopGuiding() : startGuiding()));
+els.goal.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!state.guiding) startGuiding(); } });
+els.askForm.addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = els.askInput.value.trim() || "What should I click next?";
+  els.askInput.value = "";
+  manualAsk(q);
+});
+els.speakToggle.addEventListener("change", () => {
+  localStorage.setItem(LS.speak, els.speakToggle.checked ? "1" : "0");
+  if (!els.speakToggle.checked && "speechSynthesis" in window) speechSynthesis.cancel();
+});
+$("saveSettingsBtn").addEventListener("click", saveSettings);
+$("testKeyBtn").addEventListener("click", testKey);
+$("clearKeyBtn").addEventListener("click", () => {
+  localStorage.removeItem(LS.key);
+  els.keyInput.value = "";
+  els.settingsStatus.className = "settings-status";
+  els.settingsStatus.textContent = "Key removed from this browser. Demo mode is on.";
+  refreshChrome();
+});
+window.addEventListener("beforeunload", () => {
+  if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+});
+
+loadSettingsIntoForm();
+refreshChrome();
+if (!settings.key) log("Demo mode: no key yet. Add a free Gemini key in Settings for real guidance.");

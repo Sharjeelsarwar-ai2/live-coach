@@ -1,0 +1,219 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Coach — Mica sees your screen, guides you step by step</title>
+<meta name="description" content="Share your screen, say your goal once, and Live Coach watches for changes and guides you one step at a time — with a gold highlight and voice. Your Gemini key stays in your browser.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#top" aria-label="Live Coach home">
+    <span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></span>
+    <span>Live&nbsp;Coach</span>
+  </a>
+  <nav class="topnav" aria-label="Page">
+    <a href="#coach">Coach</a><a href="#how">How it works</a><a href="#privacy">Privacy</a>
+  </nav>
+  <a class="btn btn-gold btn-sm" href="#coach">Start guiding</a>
+</header>
+
+<main id="top">
+  <!-- ============ HERO ============ -->
+  <section class="hero">
+    <div class="hero-glow" aria-hidden="true"></div>
+    <div class="hero-copy">
+      <p class="eyebrow reveal"><span class="live-dot" aria-hidden="true"></span> Screen-aware guidance · by Sharjeel</p>
+      <h1 class="reveal d1">Mica sees<br>your screen.<br><em>Guides you</em><br>step by step.</h1>
+      <p class="lede reveal d2">Stuck in settings you don't understand? Share your screen, type one goal, then just click. Live Coach watches the screen change, tells you the single next step, speaks it aloud, and draws a gold box around the exact button.</p>
+      <div class="hero-ctas reveal d3">
+        <a class="btn btn-gold btn-lg" href="#coach">Open the coach
+          <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </a>
+        <a class="btn btn-ghost btn-lg" href="#how">How it works</a>
+      </div>
+      <p class="hero-note reveal d3">No sign-up. No server. Free with your own Gemini key — or try the demo first.</p>
+    </div>
+
+    <div class="hero-visual reveal d2" aria-hidden="true">
+      <div class="mock-window">
+        <div class="mock-bar"><span></span><span></span><span></span><p>Settings</p></div>
+        <div class="mock-body">
+          <div class="mock-side"><i class="on"></i><i></i><i></i><i></i><i></i></div>
+          <div class="mock-main">
+            <div class="mock-row w70"></div><div class="mock-row w45"></div>
+            <div class="mock-toggle-row"><div class="mock-row w55"></div><span class="mock-switch"></span></div>
+            <div class="mock-toggle-row"><div class="mock-row w40"></div><span class="mock-switch off"></span></div>
+            <div class="mock-highlight"><span class="mock-chip">Click here</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="mock-coach">
+        <span class="avatar" aria-hidden="true">M</span>
+        <div><strong>Mica</strong><p>Click <b>Advanced</b> on the left — I've highlighted it for you.</p></div>
+        <span class="step-badge">Step 2</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ FEATURES ============ -->
+  <section class="features" id="how" aria-label="Features">
+    <article class="card reveal">
+      <span class="card-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path d="M18.5 3v4h-4M5.5 21v-4h4" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <h2>Auto-guidance</h2>
+      <p>Type one goal, press Start guiding, then just click. When your screen settles after a change, the next step arrives by itself — no more prompts.</p>
+    </article>
+    <article class="card reveal d1">
+      <span class="card-icon gold"><svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="6" width="17" height="12" rx="2.5" stroke="currentColor" stroke-width="2.2"/><path d="m12 9.5 1 3 3 1-3 1-1 3-1-3-3-1 3-1 1-3Z" fill="currentColor"/></svg></span>
+      <h2>Gold highlight</h2>
+      <p>Every step can point: a thick gold box and label over your shared preview, naming the exact button — so voice and vision agree.</p>
+    </article>
+    <article class="card reveal d2">
+      <span class="card-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 10v4h3.5L13 18.5v-13L7.5 10H4Z" fill="currentColor"/><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
+      <h2>Spoken steps</h2>
+      <p>Steps are read aloud with your browser's voice, so your eyes stay on the app you're setting up — not on this page.</p>
+    </article>
+    <article class="card reveal d3">
+      <span class="card-icon gold"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5 5 6v5c0 4.6 3 7.7 7 9.5 4-1.8 7-4.9 7-9.5V6l-7-2.5Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="m9 11.8 2.2 2.2L15.5 9.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
+      <h2>Private by design</h2>
+      <p>Frames are sent only when you ask or a change settles — never continuous video, nothing stored. Your key never leaves this browser except to Google.</p>
+    </article>
+  </section>
+
+  <p class="desktop-note reveal">
+    <strong>Prefer the desktop app?</strong> The Windows version of Live Coach adds real click detection and a highlight drawn on your actual screen. This web version guides from screen changes and highlights over the preview below.
+  </p>
+
+  <!-- ============ APP ============ -->
+  <section class="app" id="coach" aria-label="Live Coach app">
+    <div class="app-head">
+      <div>
+        <p class="eyebrow"><span class="live-dot" aria-hidden="true"></span> The coach</p>
+        <h2>Share. Say the goal.<br><em>Just click.</em></h2>
+      </div>
+      <div class="app-head-right">
+        <span id="statusPill" class="status-pill idle" role="status"><span class="pill-dot"></span><span id="statusText">Not sharing</span></span>
+        <span id="brainLabel" class="brain-label">Demo mode</span>
+      </div>
+    </div>
+
+    <div id="demoBanner" class="demo-banner" hidden>
+      <strong>Demo mode — add a free Gemini key for real guidance.</strong>
+      <span>The demo walks a fixed 3-step flow so you can see how it feels. Get a free key at
+      <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>,
+      then paste it in Settings below.</span>
+    </div>
+
+    <div class="app-grid">
+      <!-- Preview -->
+      <div class="preview-col">
+        <div class="preview-wrap" id="previewWrap">
+          <video id="preview" autoplay muted playsinline aria-label="Your shared screen preview"></video>
+          <div id="previewEmpty" class="preview-empty">
+            <span class="empty-ring" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="2"/><path d="M9 21h6M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="11" r="2.6" fill="currentColor"/></svg></span>
+            <p><strong>Nothing shared yet</strong></p>
+            <p class="muted">Press <b>Share screen</b> and pick a window or your whole screen. Sharing starts only when you press it — and stops the instant you say so.</p>
+          </div>
+          <div id="highlight" class="highlight" hidden><span id="highlightLabel" class="highlight-label"></span></div>
+          <div id="thinking" class="thinking" hidden><span class="spinner" aria-hidden="true"></span> Mica is looking…</div>
+        </div>
+        <p class="preview-caption" id="previewCaption">Preview stays on this device. Only single settled frames are ever sent — never a video stream.</p>
+        <div class="share-controls">
+          <button id="shareBtn" class="btn btn-emerald" type="button">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="2.2"/><path d="M12 14V8m0 0-2.5 2.5M12 8l2.5 2.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Share screen</button>
+          <button id="pauseBtn" class="btn btn-ghost" type="button" disabled>Pause</button>
+          <button id="stopBtn" class="btn btn-danger" type="button" disabled>Stop</button>
+          <label class="speak-toggle">
+            <input type="checkbox" id="speakToggle" checked>
+            <span class="switch" aria-hidden="true"></span> Speak steps
+          </label>
+        </div>
+        <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over this preview. Keep this tab visible beside the app you're setting up.</p>
+      </div>
+
+      <!-- Controls -->
+      <div class="controls-col">
+        <div class="guide-card">
+          <div class="guide-head">
+            <h3>Guide me</h3>
+            <span id="stepBadge" class="step-badge" hidden>Step 0</span>
+          </div>
+          <label class="field-label" for="goalInput">Your goal — say it once</label>
+          <input id="goalInput" type="text" placeholder="e.g. Guide me through these settings" autocomplete="off">
+          <button id="guideBtn" class="btn btn-gold btn-block" type="button">Start guiding</button>
+          <p id="guideStatus" class="guide-status" role="status">Type a goal, then Start guiding. Sharing begins automatically.</p>
+          <div id="stepDots" class="step-dots" aria-hidden="true"></div>
+        </div>
+
+        <div class="coach-card" aria-live="polite">
+          <span class="avatar" aria-hidden="true">M</span>
+          <div class="coach-text">
+            <strong>Mica</strong>
+            <p id="coachReply">Hi, I'm Mica. Share your screen and tell me what you're trying to do — I'll take it one step at a time.</p>
+          </div>
+        </div>
+
+        <form id="askForm" class="ask-form">
+          <label class="field-label" for="askInput">Ask manually, anytime</label>
+          <div class="ask-row">
+            <input id="askInput" type="text" placeholder="What should I click next?" autocomplete="off">
+            <button class="btn btn-emerald" type="submit" id="askBtn">Ask</button>
+          </div>
+        </form>
+
+        <details class="settings" id="settingsBox">
+          <summary>Settings — Gemini key &amp; model</summary>
+          <div class="settings-body">
+            <label class="field-label" for="keyInput">Gemini API key</label>
+            <input id="keyInput" type="password" placeholder="Paste your free key" autocomplete="off" spellcheck="false">
+            <label class="field-label" for="modelInput">Model</label>
+            <input id="modelInput" type="text" value="gemini-3.5-flash-lite" autocomplete="off" spellcheck="false">
+            <label class="field-label" for="maxStepsInput">Max auto steps per session (quota guard)</label>
+            <input id="maxStepsInput" type="number" min="1" max="200" value="30">
+            <div class="settings-actions">
+              <button id="saveSettingsBtn" class="btn btn-gold btn-sm" type="button">Save</button>
+              <button id="testKeyBtn" class="btn btn-ghost btn-sm" type="button">Test key</button>
+              <button id="clearKeyBtn" class="btn btn-ghost btn-sm" type="button">Remove key</button>
+            </div>
+            <p id="settingsStatus" class="settings-status" role="status"></p>
+            <p class="privacy-note"><strong>Your key stays in your browser</strong> (localStorage), is sent only to Google when a frame is analysed, and there is no Live Coach server. Never paste your key anywhere else. Free key: <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a>.</p>
+          </div>
+        </details>
+
+        <p id="activityLog" class="activity-log" role="status"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ PRIVACY ============ -->
+  <section class="privacy" id="privacy">
+    <div class="privacy-copy reveal">
+      <p class="eyebrow">Privacy, plainly</p>
+      <h2>Your screen.<br><em>Your call.</em></h2>
+      <p>Live Coach is built so there's nothing to trust blindly: the code runs entirely in this page, and you can stop sharing in one click.</p>
+    </div>
+    <ul class="privacy-list">
+      <li class="reveal"><strong>Explicit start, every time.</strong> Nothing is captured until you press Share or Start guiding and pick what to share in the browser's own picker.</li>
+      <li class="reveal d1"><strong>Single frames, never video.</strong> A frame is sent only when you press Ask, or while guiding when a screen change has settled. The live preview never leaves your device.</li>
+      <li class="reveal d2"><strong>Nothing stored.</strong> No server, no account, no recordings. Frames exist in memory for one request, then they're gone.</li>
+      <li class="reveal d3"><strong>Key stays local.</strong> Your Gemini key lives in this browser's localStorage and goes only to Google. Remove it anytime in Settings.</li>
+      <li class="reveal"><strong>Pause or stop instantly.</strong> Pause freezes guidance; Stop ends the share and clears the stream immediately.</li>
+      <li class="reveal d1"><strong>Keep secrets off-screen.</strong> Don't share passwords or banking while asking — and note Google may use free-tier content to improve its products.</li>
+    </ul>
+  </section>
+</main>
+
+<footer class="footer">
+  <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></span> Live Coach</span>
+  <p>Built by Muhammad Sharjeel Sarwar. Guidance brain: Gemini vision with Mica's coaching prompt, through your own free key.</p>
+</footer>
+
+<script src="app.js"></script>
+</body>
+</html>

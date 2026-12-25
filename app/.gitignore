@@ -1,0 +1,5 @@
+# Sharjeel's Gemini API key lives here on his PC only. Never commit,
+# never zip, never share.
+config.json
+.venv/
+__pycache__/

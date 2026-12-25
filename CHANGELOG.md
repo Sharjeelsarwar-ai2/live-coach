@@ -1,0 +1,61 @@
+# Changelog
+
+All notable changes to Live Coach, newest first. Full design history
+lives in [`PLAN.md`](PLAN.md).
+
+## v0.5 — Beautiful panel + auto-guidance (26 Dec 2026)
+
+- **Guide-me mode:** type one goal, press Start guiding, then just
+  click. A local click watcher + screen-change detector arm a check;
+  when the screen settles, one frame + goal + step history go to
+  Gemini, which returns the single next step — spoken, shown, and
+  highlighted. `wait` stays silent, `done` finishes the session.
+- Quota guards: 4s cooldown, repeat suppression, max auto steps per
+  session (default 30), manual Ask suspends auto briefly, every auto
+  call logged with its reason.
+- Beautiful panel within tkinter: emerald-to-teal gradient header,
+  coach avatar, pulsing status pill, gold GUIDE ME card with step
+  counter and progress dots, rounded hover buttons.
+- Selftest grows to 38/38 checks.
+
+## v0.4 — UI/UX polish (26 Dec 2026)
+
+- Panel, Settings, pop-out, and overlay excluded from Windows screen
+  capture (`WDA_EXCLUDEFROMCAPTURE`) — no mirror-in-mirror.
+- Bigger adaptive window with the preview as the hero, near-full-screen
+  pop-out (Ctrl+F / double-click), thicker gold highlight with a
+  readable label chip.
+- Professional dark theme, status pill, tidy toolbar, big controls,
+  session log hidden by default, keyboard shortcuts.
+- Selftest 29/29. (v0.3 had just been verified working on Sharjeel's PC.)
+
+## v0.3 — Real brain (26 Dec 2026)
+
+- Real guidance via Gemini vision with your own free AI Studio key
+  (Settings only, stored in local `config.json`), Mica's coaching
+  prompt, one step at a time, never invent UI. MockBrain fallback
+  without a key.
+- Gold highlight on the preview plus a best-effort transparent
+  click-through overlay on the real screen.
+- Voice out via Windows System.Speech; Settings dialog with masked key
+  field and Test key button; plain-language errors.
+- Downloads unchanged: mss + Pillow only (~7 MB).
+
+## v0.2.1 — Light build (26 Dec 2026)
+
+- Replaced PyQt6 with stdlib tkinter after the 77.9 MB wheel kept
+  failing to download; the app now needs mss + Pillow only (~7 MB).
+- Continuous ~10 fps video-like **local** preview (auto-adapts
+  10/5/2 fps), Start/Pause/Stop, monitor picker, always-on-top,
+  session log. Local test passed on Sharjeel's PC.
+
+## v0.2 — Continuous preview (22 Dec 2026)
+
+- Capture worker thread with a moving, video-like preview; the coach
+  receives the most recent frame on Ask, while significant-change
+  frames are tracked separately. The preview stream never leaves the PC.
+
+## v0.1 — First loop (Dec 2026)
+
+- Screenshot + typed-question guidance MVP: capture a frame, get one
+  step back in the panel, prove the loop end to end.

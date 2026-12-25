@@ -1,0 +1,9 @@
+# Your Gemini API key lives in app/config.json on your PC only.
+# Never commit it, never zip it, never share it.
+config.json
+**/config.json
+
+__pycache__/
+*.pyc
+.venv/
+dist/

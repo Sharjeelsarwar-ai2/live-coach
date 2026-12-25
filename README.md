@@ -143,7 +143,7 @@ You can switch models in Settings.
 A browser version of Live Coach is in progress. The live link will be
 added here after deployment:
 
-> **Live demo:** _coming soon — link to be filled in after deploy_
+> **Live demo:** https://live-coach-blond.vercel.app
 
 Its source will live in the `web/` subfolder of this repository
 (added by the coordinator once the web build lands). The desktop app

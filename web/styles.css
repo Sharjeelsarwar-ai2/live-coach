@@ -253,3 +253,12 @@ body.pip-body{background:linear-gradient(165deg,var(--panel2),var(--ink) 75%);mi
   .speak-toggle{margin-left:0}
   .app-head-right{width:100%}
 }
+
+/* v4: canvas previews + anti-mirror masking. The <video> is only the
+   stream source now (kept decoding, invisible); canvases display a
+   masked rendering so entire-screen shares can't recurse. */
+.preview-wrap canvas{position:absolute;inset:0;width:100%;height:100%;display:block;background:#020b07}
+.preview-wrap canvas[hidden]{display:none}
+.fp-preview canvas{position:absolute;inset:0;width:100%;height:100%;display:block;background:#020b07}
+.fp-preview canvas[hidden]{display:none}
+.source-video{opacity:0!important;pointer-events:none}

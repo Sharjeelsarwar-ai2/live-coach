@@ -37,6 +37,20 @@ instruct the brain to ignore it (and not treat its text changing as a
 user screen change). The desktop app excludes its panel from capture
 entirely.
 
+**Anti-mirror masking (entire-screen shares):** sharing the whole
+screen captures the coach's own previews, which would recurse forever —
+preview inside preview (the "multiple screens" bug). So previews are
+canvas-rendered and the coach paints an opaque, labelled
+"Live Coach panel hidden here" mask over its own UI regions (main
+preview while the page is focused, the whole floating panel window).
+The same masking is applied to change-detection thumbnails, popup
+snapshots, and frames sent to Gemini, and the prompts tell the brain
+to ignore the masked box. The picker prefers a single **Window**
+(`displaySurface: "window"`, own tab excluded) — window sharing has
+no loop and needs no mask; entire-screen shares show a clear note.
+Oversized model highlights (>70% of the frame) are rejected — no giant
+box, the target chip still names the button.
+
 Honest web limits (also stated in the UI): a browser cannot detect clicks
 outside the page or draw on the real desktop, so auto-guidance is driven by
 **screen-change detection** (downscaled pixel diff + ~1s settle debounce +
@@ -120,7 +134,8 @@ sharing. No serverless functions, no rewrites needed (single page).
   ~2fps snapshots rather than live video), and popup blockers must allow
   this site — if the panel can't open at all, a backup prompt box
   appears on the main page so prompting still works. The panel is visible in whole-screen
-  shares — the brain is prompted to ignore it, but sharing a single
-  window avoids it entirely.
+  shares — it is masked out of previews and guidance frames (geometry
+  estimated from window position/size, so exact mask alignment varies
+  by browser/OS), and sharing a single window avoids it entirely.
 - Screen sharing needs a desktop browser (Chrome/Edge/Firefox); mobile
   browsers generally can't share a screen this way.

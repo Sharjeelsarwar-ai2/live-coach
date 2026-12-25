@@ -159,8 +159,15 @@ Gemini key stored only in your browser.
   tries to open automatically when sharing starts; browsers without
   Document PiP get the same panel as a synced popup (preview via ~2fps
   frame snapshots from the main page). The panel is a stateless remote
-  control — the main page holds all state and the key. It may appear in
-  a whole-screen share; the brain is instructed to ignore it.
+  control — the main page holds all state and the key.
+- **Anti-mirror masking** — entire-screen shares would capture the
+  coach's own previews recursively (preview inside preview), so
+  previews are canvas-rendered with the coach's own UI painted over by
+  a labelled "Live Coach panel hidden here" mask — in both previews,
+  change-detection thumbnails, popup snapshots and Gemini frames. The
+  picker prefers sharing a single Window (no loop, no mask needed);
+  oversized model highlights (>70% of the frame) are rejected, with
+  the target chip still naming the button.
 - **Honest web limits** — no click detection outside the page and no
   drawing on the real desktop: change detection drives auto-guidance and
   the highlight sits over the preview on the main page and in the

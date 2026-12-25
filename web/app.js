@@ -13,11 +13,19 @@
    prompt box if the panel cannot open) and it shows the live shared
    screen with the gold highlight: PiP shares the MediaStream directly,
    the popup gets throttled ~2fps frame snapshots. This page stays the
-   single source of truth; the panel is a stateless remote control. */
+   single source of truth; the panel is a stateless remote control.
+   Anti-mirror (v4): previews are canvas-rendered, not raw <video>. In an
+   entire-screen share the capture contains the coach's own previews,
+   which would recurse forever (preview inside preview). So the coach
+   paints an opaque labelled mask over its own UI regions — in both
+   previews, in change-detection thumbnails, and in frames sent to
+   Gemini. Sharing a single Window avoids the loop entirely and is
+   preferred in the picker hints. */
 
 const $ = (id) => document.getElementById(id);
 const els = {
-  video: $("preview"), empty: $("previewEmpty"), highlight: $("highlight"),
+  video: $("preview"), canvas: $("previewCanvas"), previewWrap: $("previewWrap"),
+  empty: $("previewEmpty"), highlight: $("highlight"),
   highlightLabel: $("highlightLabel"), thinking: $("thinking"),
   statusPill: $("statusPill"), statusText: $("statusText"),
   brainLabel: $("brainLabel"), demoBanner: $("demoBanner"),
@@ -47,6 +55,7 @@ const state = {
   lastMoveAt: 0, pendingChange: false, pollTimer: null,
   demoAskCount: 0, manualSuspendUntil: 0,
   statusMode: "idle", statusText: "Not sharing", targetLabel: "", highlight: null,
+  displaySurface: "", // 'monitor' | 'window' | 'browser' | 'unknown' once sharing
 };
 
 const settings = {
@@ -105,6 +114,16 @@ function say(text, { speak = true } = {}) {
   }
 }
 function showHighlight(h) {
+  // Oversized boxes (>70% of the frame) are model nonsense — the giant
+  // box in Sharjeel's mirror screenshot. No box; the target chip still
+  // names the button.
+  if (h && h.oversized) {
+    state.highlight = null;
+    state.targetLabel = h.label || "";
+    els.highlight.hidden = true;
+    syncPanel(); sendFrameToPopup();
+    return;
+  }
   state.highlight = h || null;
   state.targetLabel = h && h.label ? h.label : "";
   if (!h) { els.highlight.hidden = true; syncPanel(); sendFrameToPopup(); return; }
@@ -122,14 +141,92 @@ function showHighlight(h) {
 }
 function setBusy(b) { state.busy = b; els.thinking.hidden = !b; refreshChrome(); }
 
-/* ---------------- frame capture + change detection ---------------- */
+/* ---------------- frame capture + change detection ----------------
+   Every frame the coach looks at or shows goes through drawMaskedFrame:
+   the raw stream frame with the coach's own UI regions painted over.
+   That one path feeds the main preview canvas, the PiP preview canvas,
+   change-detection thumbnails, popup snapshots and Gemini frames, so
+   the mirror loop is broken everywhere at once. */
+function windowEnv(win) {
+  return { screenX: win.screenX || 0, screenY: win.screenY || 0,
+           outerW: win.outerWidth || 0, outerH: win.outerHeight || 0,
+           innerW: win.innerWidth || 0, innerH: win.innerHeight || 0,
+           screenW: (win.screen && win.screen.width) || 0,
+           screenH: (win.screen && win.screen.height) || 0 };
+}
+function maskingActive() {
+  if (!state.sharing || !els.video.videoWidth) return false;
+  if (state.displaySurface === "monitor") return true;
+  if (state.displaySurface === "window" || state.displaySurface === "browser") return false;
+  // Browser didn't report the surface: guess from stream vs screen size.
+  return isLikelyEntireScreen(els.video.videoWidth, els.video.videoHeight,
+                              window.screen.width, window.screen.height,
+                              window.devicePixelRatio || 1);
+}
+function currentMaskRects(streamW, streamH) {
+  if (!maskingActive()) return [];
+  const items = [];
+  // Main preview: mask only while this page is focused (user looking at
+  // it). When they've switched to their app, this window is covered and
+  // masking its old position would hide real app content.
+  if (document.hasFocus() && els.previewWrap) {
+    const r = els.previewWrap.getBoundingClientRect();
+    items.push({ kind: "viewport", label: "Live Coach panel hidden here",
+                 rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+                 win: windowEnv(window), pad: 14 });
+  }
+  // Floating PiP panel: always-on-top, so always visible in the capture.
+  // Mask the whole panel window when its position is plausible.
+  if (pipWin && !pipWin.closed) {
+    const env = windowEnv(pipWin);
+    if (env.outerW > 0 && (env.screenX !== 0 || env.screenY !== 0)) {
+      items.push({ kind: "screen", label: "Live Coach panel hidden here",
+                   rect: { x: env.screenX, y: env.screenY, w: env.outerW, h: env.outerH },
+                   win: env, pad: 10 });
+    } else if (pipRefs && pipRefs.previewWrap) {
+      const r = pipRefs.previewWrap.getBoundingClientRect();
+      items.push({ kind: "viewport", label: "Live Coach panel hidden here",
+                   rect: { x: r.left, y: r.top, w: r.width, h: r.height },
+                   win: env, pad: 24 });
+    }
+  }
+  // Popup fallback: not always-on-top; mask its whole window while focused.
+  if (popupWin && !popupWin.closed) {
+    let focused = false;
+    try { focused = popupWin.document.hasFocus(); } catch (_) { focused = false; }
+    if (focused) {
+      const env = windowEnv(popupWin);
+      items.push({ kind: "screen", label: "Live Coach panel hidden here",
+                   rect: { x: env.screenX, y: env.screenY, w: env.outerW, h: env.outerH },
+                   win: env, pad: 10 });
+    }
+  }
+  return computeMaskRects(items, streamW, streamH,
+                          window.screen.width, window.screen.height);
+}
+function drawMaskedFrame(ctx, destW, destH, sourceVideo) {
+  const v = sourceVideo || els.video;
+  ctx.fillStyle = "#020b07";
+  ctx.fillRect(0, 0, destW, destH);
+  if (!v || !v.videoWidth || !v.videoHeight) return false;
+  const box = containRect(v.videoWidth, v.videoHeight, destW, destH);
+  ctx.drawImage(v, box.x, box.y, box.w, box.h);
+  const masks = currentMaskRects(v.videoWidth, v.videoHeight);
+  if (masks.length) {
+    const sx = box.w / v.videoWidth, sy = box.h / v.videoHeight;
+    paintMasks(ctx, masks.map((m) => ({
+      x: box.x + m.x * sx, y: box.y + m.y * sy,
+      w: m.w * sx, h: m.h * sy, label: m.label,
+    })));
+  }
+  return true;
+}
 const thumbCanvas = document.createElement("canvas");
 thumbCanvas.width = 48; thumbCanvas.height = 27;
 function grabThumb() {
-  const v = els.video;
-  if (!v.videoWidth) return null;
+  if (!els.video.videoWidth) return null;
   const ctx = thumbCanvas.getContext("2d", { willReadFrequently: true });
-  ctx.drawImage(v, 0, 0, 48, 27);
+  drawMaskedFrame(ctx, 48, 27);
   const data = ctx.getImageData(0, 0, 48, 27).data;
   const gray = new Float32Array(48 * 27);
   for (let i = 0; i < gray.length; i++) {
@@ -150,9 +247,54 @@ function captureFrameBase64() {
   const c = document.createElement("canvas");
   c.width = Math.round(v.videoWidth * scale);
   c.height = Math.round(v.videoHeight * scale);
-  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  drawMaskedFrame(c.getContext("2d"), c.width, c.height);
   const url = c.toDataURL("image/jpeg", 0.72);
   return url.slice(url.indexOf(",") + 1);
+}
+
+/* Canvas preview loops (~15fps). Main loop uses this page's rAF (pauses
+   naturally when the tab is hidden); PiP loop uses the PiP window's own
+   rAF so the floating preview stays live over other apps. */
+let mainRafId = null, pipRafId = null, lastMainDraw = 0, lastPipDraw = 0;
+function fitCanvas(canvas, wrap) {
+  const w = Math.max(2, Math.min(1280, Math.round(wrap.clientWidth * (window.devicePixelRatio || 1))));
+  const h = Math.max(2, Math.round(w * wrap.clientHeight / Math.max(1, wrap.clientWidth)));
+  if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+}
+function drawMainPreview(ts) {
+  mainRafId = requestAnimationFrame(drawMainPreview);
+  if (!state.sharing || state.paused || !els.canvas || !els.previewWrap) return;
+  if (ts - lastMainDraw < 66) return;
+  lastMainDraw = ts;
+  fitCanvas(els.canvas, els.previewWrap);
+  drawMaskedFrame(els.canvas.getContext("2d"), els.canvas.width, els.canvas.height);
+}
+function startMainPreviewLoop() {
+  if (mainRafId === null) mainRafId = requestAnimationFrame(drawMainPreview);
+}
+function stopMainPreviewLoop() {
+  if (mainRafId !== null) cancelAnimationFrame(mainRafId);
+  mainRafId = null;
+  if (els.canvas) {
+    const ctx = els.canvas.getContext("2d");
+    ctx.fillStyle = "#020b07";
+    ctx.fillRect(0, 0, els.canvas.width, els.canvas.height);
+  }
+}
+function drawPipPreview(ts) {
+  if (!pipWin || pipWin.closed || !pipRefs || !pipRefs.canvas) { pipRafId = null; return; }
+  pipRafId = pipWin.requestAnimationFrame(drawPipPreview);
+  if (!state.sharing || state.paused) return;
+  if (ts - lastPipDraw < 66) return;
+  lastPipDraw = ts;
+  fitCanvas(pipRefs.canvas, pipRefs.previewWrap);
+  drawMaskedFrame(pipRefs.canvas.getContext("2d"),
+                  pipRefs.canvas.width, pipRefs.canvas.height,
+                  pipRefs.video && pipRefs.video.videoWidth ? pipRefs.video : els.video);
+}
+function startPipPreviewLoop() {
+  if (pipWin && !pipWin.closed && pipRafId === null)
+    pipRafId = pipWin.requestAnimationFrame(drawPipPreview);
 }
 
 /* ---------------- Gemini brain ---------------- */
@@ -165,8 +307,8 @@ Rules:
 - If you cannot see what they mean, or the screen is unclear, say so plainly and ask them to open the right page. Never guess.
 - Short replies: 1-3 sentences, warm and direct, plain English.
 - If the task looks finished, say so and set done=true.
-- The frame may contain a small "Live Coach" floating panel window (the coach's own panel). Ignore it completely: never describe it, never tell the user to click anything inside it, and never highlight it. Guide only the app underneath.
-- Highlight: when your step points at one visible element, give its bounding box in normalized 0-1000 coordinates relative to the whole frame (x,y = top-left, w,h = size) and a short label. Otherwise highlight=null. Never highlight something you are not sure is there.
+- The frame may contain a small "Live Coach" floating panel window (the coach's own panel), or a dark masked box labelled "Live Coach panel hidden here" where the coach's own panel was painted over to stop mirror loops in an entire-screen share. Ignore both completely: never describe them, never tell the user to click anything inside them, and never highlight inside the masked box. If what they need is probably under the mask, say so and suggest sharing a single Window instead. Guide only the app underneath.
+- Highlight: when your step points at one visible element, give its bounding box in normalized 0-1000 coordinates relative to the whole frame (x,y = top-left, w,h = size) and a short label. Otherwise highlight=null. Never highlight something you are not sure is there. A highlight is ONE button/control — never a box covering most of the screen.
 
 Reply with ONLY a JSON object, no markdown fences:
 {"reply": "<what to say>", "highlight": {"x":0,"y":0,"w":0,"h":0,"label":"<short>"} or null, "done": false}`;
@@ -181,22 +323,13 @@ Decide, in this order:
 2. If the screen is unchanged from what your last step expected, is still loading, shows something irrelevant to the goal, or they have not acted yet: wait=true and reply="" — stay silent, do not nag, do not repeat yourself.
 3. Otherwise give the SINGLE next step: reply = 1-2 short sentences naming the exact visible UI label to click/do. Never invent a button that is not visible. Never repeat your previous instruction word for word.
 - If they clicked the wrong thing, say what you see and how to get back, no blame.
-- The frame may contain a small "Live Coach" floating panel window (your own panel). Ignore it completely: never describe it, never instruct clicks inside it, never highlight it. Its presence or text changing is NOT a screen change by the user — if only the panel changed, wait=true.
+- The frame may contain a small "Live Coach" floating panel window (your own panel), or a dark masked box labelled "Live Coach panel hidden here" where your own panel was painted over to stop mirror loops in an entire-screen share. Ignore both completely: never describe them, never instruct clicks inside them, never highlight inside the masked box. Their presence or text changing is NOT a screen change by the user — if only the panel/mask changed, wait=true. If the next step is probably under the mask, say so and suggest sharing a single Window instead.
 - Highlight: bounding box (normalized 0-1000, x,y top-left, w,h size) + short label for the one element to click next, or null. On wait/done, highlight=null.
 
 Reply with ONLY a JSON object, no markdown fences:
 {"reply": "<next step or confirmation or empty>", "highlight": {"x":0,"y":0,"w":0,"h":0,"label":"<short>"} or null, "done": false, "wait": false}`;
 
-function clampHighlight(h) {
-  if (!h || typeof h !== "object") return null;
-  const x = +h.x, y = +h.y, w = +h.w, hh = +h.h;
-  if (![x, y, w, hh].every(Number.isFinite)) return null;
-  const cx = Math.min(Math.max(x, 0), 999), cy = Math.min(Math.max(y, 0), 999);
-  return { x: cx, y: cy,
-           w: Math.min(Math.max(w, 1), 1000 - cx),
-           h: Math.min(Math.max(hh, 1), 1000 - cy),
-           label: String(h.label || "").slice(0, 60) };
-}
+function clampHighlight(h) { return sanitizeHighlight(h); }
 function parseReply(text) {
   const raw = String(text || "").trim();
   let cand = raw.replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
@@ -287,21 +420,42 @@ async function startSharing() {
     return false;
   }
   try {
-    const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
-    });
+    // Prefer a single Window (no mirror loop possible), exclude this tab
+    // from the picker, allow switching surface mid-share. Browsers that
+    // reject unknown options fall back to the plain call.
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { displaySurface: "window", frameRate: { ideal: 15, max: 30 } },
+        audio: false,
+        selfBrowserSurface: "exclude",
+        surfaceSwitching: "include",
+        monitorTypeSurfaces: "include",
+      });
+    } catch (optErr) {
+      if (optErr && (optErr.name === "NotAllowedError" || optErr.name === "AbortError")) throw optErr;
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
+      });
+    }
     state.stream = stream;
     state.sharing = true;
     state.paused = false;
     els.video.srcObject = stream;
     els.empty.hidden = true;
+    if (els.canvas) els.canvas.hidden = false;
+    startMainPreviewLoop();
     const track = stream.getVideoTracks()[0];
+    const settings0 = track && track.getSettings ? track.getSettings() : {};
+    state.displaySurface = shareSurfaceKind(settings0.displaySurface);
     if (track) {
       track.addEventListener("ended", () => stopSharing("Sharing ended from the browser's own stop button."));
       const label = track.label || "your screen";
-      els.previewCaption.textContent = "Mica can see: " + label + ". Preview stays on this device; only single settled frames are sent.";
+      els.previewCaption.textContent = "Mica can see: " + label + ". " + shareSurfaceNote(state.displaySurface);
     }
-    log("Sharing started. Nothing is sent until you Ask or a change settles while guiding.");
+    log(state.displaySurface === "monitor"
+      ? "Entire screen shared — coach panel is masked to stop mirror loops; sharing a Window is cleaner. Nothing is sent until you Ask or a change settles while guiding."
+      : "Sharing started. Nothing is sent until you Ask or a change settles while guiding.");
     refreshChrome();
     maybeAutoOpenPanel();
     return true;
@@ -320,7 +474,9 @@ function stopSharing(reason) {
   stopGuiding(false);
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
   state.stream = null; state.sharing = false; state.paused = false;
+  state.displaySurface = "";
   els.video.srcObject = null;
+  stopMainPreviewLoop();
   els.empty.hidden = false;
   showHighlight(null);
   if ("speechSynthesis" in window) speechSynthesis.cancel();
@@ -558,6 +714,115 @@ function normalizePanelAction(action, payload) {
     default: return null;
   }
 }
+
+/* ---- anti-mirror masking + highlight sanity (pure, headless-tested) ---- */
+function sanitizeHighlight(h) {
+  if (!h || typeof h !== "object") return null;
+  const x = +h.x, y = +h.y, w = +h.w, hh = +h.h;
+  if (![x, y, w, hh].every(Number.isFinite)) return null;
+  const label = String(h.label || "").slice(0, 60);
+  // A box covering >70% of frame width or height is not a button — it's
+  // the model highlighting "the screen" (the giant box over the mirror
+  // screenshot). Reject the box, keep the label for the target chip.
+  if (w > 700 || hh > 700) return { oversized: true, label };
+  const cx = Math.min(Math.max(x, 0), 999), cy = Math.min(Math.max(y, 0), 999);
+  return { x: cx, y: cy,
+           w: Math.min(Math.max(w, 1), 1000 - cx),
+           h: Math.min(Math.max(hh, 1), 1000 - cy),
+           label };
+}
+function shareSurfaceKind(displaySurface) {
+  if (displaySurface === "monitor" || displaySurface === "window" ||
+      displaySurface === "browser") return displaySurface;
+  return "unknown";
+}
+function shareSurfaceNote(kind) {
+  if (kind === "monitor")
+    return "Entire screen shared — coach panel is masked to stop mirror loops; sharing a Window is cleaner. Preview stays on this device; only single settled frames are sent.";
+  if (kind === "window" || kind === "browser")
+    return "Window shared — cleanest, no mirror loop. Preview stays on this device; only single settled frames are sent.";
+  return "Preview stays on this device; only single settled frames are sent.";
+}
+function isLikelyEntireScreen(streamW, streamH, screenW, screenH, dpr) {
+  if (!streamW || !streamH || !screenW || !screenH) return false;
+  const ratio = dpr && dpr > 0 ? dpr : 1;
+  const near = (a, b) => Math.abs(a - b) / Math.max(a, b) < 0.06;
+  // Stream matches the physical screen (CSS size x DPR) or the CSS size.
+  return (near(streamW, screenW * ratio) && near(streamH, screenH * ratio)) ||
+         (near(streamW, screenW) && near(streamH, screenH));
+}
+function containRect(srcW, srcH, destW, destH) {
+  const scale = Math.min(destW / srcW, destH / srcH);
+  const w = Math.round(srcW * scale), h = Math.round(srcH * scale);
+  return { x: Math.round((destW - w) / 2), y: Math.round((destH - h) / 2), w, h };
+}
+/* Convert a rect to capture-stream pixels.
+   item.kind "viewport": rect is in a window's viewport CSS px; win gives
+     that window's screen position + outer/inner sizes (chrome offsets
+     estimated: side borders split evenly, rest is top chrome).
+   item.kind "screen": rect already in screen CSS px (whole window).
+   Screen CSS px -> stream px scale = streamW/screenW (this already
+   absorbs devicePixelRatio: a retina 1512 CSS screen captures 3024px).
+   Rects entirely off the captured monitor (coach on another display)
+   are dropped; partial rects are clamped. pad = generous CSS-px margin. */
+function computeMaskRects(items, streamW, streamH, screenW, screenH) {
+  if (!items || !streamW || !streamH || !screenW || !screenH) return [];
+  const sx = streamW / screenW, sy = streamH / screenH;
+  const out = [];
+  for (const item of items) {
+    if (!item || !item.rect) continue;
+    const pad = Math.max(0, +item.pad || 0);
+    let rx = item.rect.x - pad, ry = item.rect.y - pad;
+    let rw = item.rect.w + pad * 2, rh = item.rect.h + pad * 2;
+    if (item.kind === "viewport") {
+      const win = item.win || {};
+      const borderX = Math.max(0, ((win.outerW || 0) - (win.innerW || 0)) / 2);
+      const chromeTop = Math.max(0, (win.outerH || 0) - (win.innerH || 0) - borderX);
+      rx += (win.screenX || 0) + borderX;
+      ry += (win.screenY || 0) + chromeTop;
+    }
+    let x = rx * sx, y = ry * sy, w = rw * sx, h = rh * sy;
+    if (x + w <= 0 || y + h <= 0 || x >= streamW || y >= streamH) continue;
+    const cx = Math.max(0, x), cy = Math.max(0, y);
+    w = Math.min(streamW, x + w) - cx;
+    h = Math.min(streamH, y + h) - cy;
+    if (w < 4 || h < 4) continue;
+    out.push({ x: Math.round(cx), y: Math.round(cy),
+               w: Math.round(w), h: Math.round(h),
+               label: item.label || "Live Coach panel hidden here" });
+  }
+  return out;
+}
+function paintMasks(ctx, rects) {
+  if (!ctx || !rects) return 0;
+  let painted = 0;
+  for (const r of rects) {
+    if (!r || r.w < 2 || r.h < 2) continue;
+    ctx.save();
+    ctx.fillStyle = "#07231a";
+    ctx.fillRect(r.x, r.y, r.w, r.h);
+    ctx.strokeStyle = "#f5b921";
+    ctx.lineWidth = Math.max(2, Math.min(5, r.w / 160));
+    if (ctx.setLineDash) ctx.setLineDash([10, 7]);
+    ctx.strokeRect(r.x + 2, r.y + 2, Math.max(0, r.w - 4), Math.max(0, r.h - 4));
+    if (ctx.setLineDash) ctx.setLineDash([]);
+    if (r.w >= 150 && r.h >= 46 && ctx.fillText) {
+      const fs = Math.max(13, Math.min(26, r.w / 22));
+      ctx.fillStyle = "#ffd34d";
+      ctx.font = "700 " + fs + "px 'Space Grotesk', system-ui, sans-serif";
+      ctx.textAlign = "center";
+      ctx.fillText(r.label || "Live Coach panel hidden here",
+                   r.x + r.w / 2, r.y + r.h / 2 - 2, r.w - 24);
+      ctx.fillStyle = "#a9c8ba";
+      ctx.font = "500 " + Math.max(11, fs * 0.62) + "px 'Space Grotesk', system-ui, sans-serif";
+      ctx.fillText("masked to stop mirror loops — share a Window for a clean view",
+                   r.x + r.w / 2, r.y + r.h / 2 + fs * 0.95, r.w - 24);
+    }
+    ctx.restore();
+    painted++;
+  }
+  return painted;
+}
 /*PURE-END*/
 
 function panelSnapshot() {
@@ -606,10 +871,12 @@ function applyHighlightOverlay(box, label, h) {
   }
 }
 function renderPanelPreview(refs, snap) {
-  // PiP panel: live <video> fed by the same MediaStream (attached in
-  // syncPanel). Empty state instead of a black void when not sharing.
+  // PiP panel: canvas rendering of the same MediaStream with the coach
+  // UI masked out (anti-mirror); the <video> is only the invisible
+  // source. Empty state instead of a black void when not sharing.
   if (refs.previewEmpty) refs.previewEmpty.hidden = !snap.previewEmpty;
-  if (refs.video) refs.video.hidden = !!snap.previewEmpty;
+  if (refs.canvas) refs.canvas.hidden = !!snap.previewEmpty;
+  if (refs.video) refs.video.hidden = true;
   if (refs.frame) refs.frame.hidden = true; // popup-only element
   applyHighlightOverlay(refs.highlight, refs.highlightLabel, snap.highlight);
 }
@@ -650,7 +917,7 @@ function capturePanelFrame() {
   const w = Math.min(480, v.videoWidth);
   const h = Math.max(1, Math.round(w * v.videoHeight / v.videoWidth));
   panelFrameCanvas.width = w; panelFrameCanvas.height = h;
-  panelFrameCanvas.getContext("2d").drawImage(v, 0, 0, w, h);
+  drawMaskedFrame(panelFrameCanvas.getContext("2d"), w, h);
   return { frame: panelFrameCanvas.toDataURL("image/jpeg", 0.6), width: w, height: h };
 }
 function sendFrameToPopup() {
@@ -751,16 +1018,17 @@ async function openPipPanel() {
     });
   }
   win.addEventListener("pagehide", () => {
-    if (pipWin === win) { pipWin = null; pipRefs = null; }
+    if (pipWin === win) { pipWin = null; pipRefs = null; pipRafId = null; }
     syncPanel();
   });
   startPanelSyncTimer();
+  startPipPreviewLoop();
   syncPanel();
   log("Floating coach open — it stays on top over your other apps. Type your goal there.");
   return true;
 }
 function openPopupPanel() {
-  popupWin = window.open("panel.html?v=20261226c", "liveCoachPanel", "popup,width=440,height=720");
+  popupWin = window.open("panel.html?v=20261226d", "liveCoachPanel", "popup,width=440,height=720");
   if (!popupWin) {
     popupWin = null;
     els.floatBtn.classList.add("attention");
@@ -905,6 +1173,10 @@ window.addEventListener("beforeunload", () => {
   closeFloatingPanel();
 });
 
+els.video.addEventListener("loadedmetadata", () => {
+  if (els.video.videoWidth && els.video.videoHeight && els.previewWrap)
+    els.previewWrap.style.aspectRatio = els.video.videoWidth + " / " + els.video.videoHeight;
+});
 loadSettingsIntoForm();
 refreshChrome();
 if (!settings.key) log("Demo mode: no key yet. Add a free Gemini key in Settings for real guidance.");

@@ -4,7 +4,9 @@
    sends actions to the main page (the single source of truth) via
    postMessage and renders the snapshots it sends back, including the
    live shared screen as throttled frame snapshots (~2fps from the main
-   page, same device) with the gold highlight overlay. Holds no API key
+   page, same device) with the gold highlight overlay. Snapshots arrive
+   already masked by the main page (coach UI painted over) so an
+   entire-screen share can't mirror-loop. Holds no API key
    and makes no network calls of its own. */
 
 const root = document.getElementById("floatPanel");
@@ -53,7 +55,8 @@ function previewState(s, hasFrame) {
 let hasFrame = false;
 function applyHighlight(h) {
   if (!fp.highlight) return;
-  if (!h) { fp.highlight.hidden = true; return; }
+  // Oversized (>70% of frame) or missing: no box, chip carries the label.
+  if (!h || h.oversized || h.w > 700 || h.h > 700) { fp.highlight.hidden = true; return; }
   const pct = highlightPercent(h);
   fp.highlight.hidden = false;
   fp.highlight.style.left = pct.left; fp.highlight.style.top = pct.top;
@@ -69,6 +72,7 @@ function renderPreview(s) {
   if (fp.previewEmpty) fp.previewEmpty.hidden = !st.empty;
   if (fp.frame) fp.frame.hidden = !st.frame;
   if (fp.video) fp.video.hidden = true; // popup gets snapshots, not a stream
+  if (fp.canvas) fp.canvas.hidden = true; // canvas preview is PiP-only
   if (st.empty) {
     hasFrame = false;
     if (fp.frame) fp.frame.removeAttribute("src");

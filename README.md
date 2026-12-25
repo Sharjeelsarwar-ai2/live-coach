@@ -140,15 +140,29 @@ You can switch models in Settings.
 
 ## Web version
 
-A browser version of Live Coach is in progress. The live link will be
-added here after deployment:
-
 > **Live demo:** https://live-coach-blond.vercel.app
 
-Its source will live in the `web/` subfolder of this repository
-(added by the coordinator once the web build lands). The desktop app
-in `app/` remains the full-featured version: screen capture, click
-watching, overlay highlight, and voice.
+The browser version lives in `web/` (plain static HTML/CSS/JS, zero
+dependencies, deployed on Vercel with root directory `web`). Share your
+screen, type one goal, and it guides from screen changes with spoken
+steps and a gold highlight over the preview, through your own free
+Gemini key stored only in your browser.
+
+- **Floating coach panel** — press **Open floating coach** and the coach
+  pops into a small always-on-top window (Document Picture-in-Picture,
+  Chrome/Edge) that stays over any app: type "Walk me through this…",
+  start guiding, ask, and read each step without returning to the tab.
+  It tries to open automatically when sharing starts; browsers without
+  Document PiP get the same panel as a synced popup. The panel is a
+  stateless remote control — the main page holds all state and the key.
+  It may appear in a whole-screen share; the brain is instructed to
+  ignore it.
+- **Honest web limits** — no click detection outside the page and no
+  drawing on the real desktop: change detection drives auto-guidance and
+  the highlight sits over the preview (the panel shows the step + target
+  button name). The desktop app in `app/` remains the full-featured
+  version: real click watching, on-screen overlay highlight, and a panel
+  excluded from capture.
 
 ## Architecture
 

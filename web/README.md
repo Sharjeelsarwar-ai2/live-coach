@@ -7,6 +7,26 @@ Studio key, stored only in their browser's `localStorage`) and replies with
 the single next step — spoken aloud, shown in the Mica card, with a gold
 highlight box over the preview.
 
+**Floating coach panel:** sharing the whole screen and switching to the
+app you're working in used to bury the coach tab — no way to type a goal
+or read the next step. So the coach now pops out: **Open floating coach**
+opens an always-on-top mini panel via Document Picture-in-Picture
+(Chrome/Edge) that stays over any app — goal input ("Walk me through
+this…"), Start/Stop guiding, Ask box, big current step, step badge,
+"🎯 Click: <button>" target chip, status pill, Speak toggle, and
+Share/Pause/Stop. It also tries to open automatically when sharing starts
+(the share picker can consume the user gesture PiP needs; if refused, the
+button pulses and one click opens it). Browsers without Document PiP get
+the same panel as a `panel.html` popup synced by `postMessage`, with a
+plain note if the popup is blocked. Either way the main page is the
+single source of truth — the panel is a stateless remote control holding
+no key. The gold highlight still draws over the main-page preview; the
+panel shows the step text and target button name. The floating panel
+itself may be visible in a whole-screen share, so both system prompts
+instruct the brain to ignore it (and not treat its text changing as a
+user screen change). The desktop app excludes its panel from capture
+entirely.
+
 Honest web limits (also stated in the UI): a browser cannot detect clicks
 outside the page or draw on the real desktop, so auto-guidance is driven by
 **screen-change detection** (downscaled pixel diff + ~1s settle debounce +
@@ -27,9 +47,11 @@ install. Chosen over Vite/React/Tailwind because this is one page with no
 routing or component reuse to justify a toolchain: static deploys instantly,
 can't break on a dependency, and loads fast on slow connections.
 
-Files: `index.html` (hero + app + privacy), `styles.css` (emerald/gold
-identity), `app.js` (share, change detection, Gemini calls, demo brain,
-voice), `favicon.svg`.
+Files: `index.html` (hero + app + privacy + floating-panel template),
+`styles.css` (emerald/gold identity + panel styling), `app.js` (share,
+change detection, Gemini calls, demo brain, voice, floating-panel
+PiP/popup sync), `panel.html` + `panel.js` (popup fallback panel),
+`favicon.svg`.
 
 ## Run locally
 
@@ -83,5 +105,10 @@ sharing. No serverless functions, no rewrites needed (single page).
   model's `wait` reply, repeat suppression and the max-steps cap bound it.
   Manual Ask always works.
 - Voice uses the browser's `speechSynthesis`; available voices vary.
+- Document Picture-in-Picture needs Chrome/Edge and a user gesture;
+  other browsers get the popup panel (not always-on-top), and popup
+  blockers must allow this site. The panel is visible in whole-screen
+  shares — the brain is prompted to ignore it, but sharing a single
+  window avoids it entirely.
 - Screen sharing needs a desktop browser (Chrome/Edge/Firefox); mobile
   browsers generally can't share a screen this way.

@@ -5,7 +5,11 @@
    Auto-guidance: significant-change detection on a downscaled thumbnail
    + ~1s settle debounce + 4s cooldown + max-steps quota guard.
    A browser cannot see clicks outside this page or draw on the real
-   desktop — change detection + preview highlight is the honest web route. */
+   desktop — change detection + preview highlight is the honest web route.
+   Floating panel: Document Picture-in-Picture always-on-top mini coach
+   (Chrome/Edge) so the user can prompt/read steps over any app, with a
+   panel.html popup + postMessage fallback. This page stays the single
+   source of truth; the panel is a stateless remote control. */
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -19,7 +23,8 @@ const els = {
   coachReply: $("coachReply"), askForm: $("askForm"), askInput: $("askInput"),
   keyInput: $("keyInput"), modelInput: $("modelInput"), maxStepsInput: $("maxStepsInput"),
   settingsStatus: $("settingsStatus"), activityLog: $("activityLog"),
-  previewCaption: $("previewCaption"),
+  previewCaption: $("previewCaption"), floatBtn: $("floatBtn"),
+  panelTemplate: $("panelTemplate"),
 };
 
 const LS = { key: "livecoach.geminiKey", model: "livecoach.model",
@@ -36,6 +41,7 @@ const state = {
   lastCallAt: 0, lastSentThumb: null, prevThumb: null,
   lastMoveAt: 0, pendingChange: false, pollTimer: null,
   demoAskCount: 0, manualSuspendUntil: 0,
+  statusMode: "idle", statusText: "Not sharing", targetLabel: "",
 };
 
 const settings = {
@@ -50,6 +56,7 @@ const settings = {
 /* ---------------- UI helpers ---------------- */
 function log(msg) { els.activityLog.textContent = msg; }
 function setStatus(mode, text) {
+  state.statusMode = mode; state.statusText = text;
   els.statusPill.className = "status-pill " + mode;
   els.statusText.textContent = text;
 }
@@ -70,6 +77,7 @@ function refreshChrome() {
   else if (state.paused) setStatus("paused", "Paused");
   else if (state.sharing) setStatus("sharing", "Sharing");
   else setStatus("idle", "Not sharing");
+  syncPanel();
 }
 function renderDots() {
   const total = Math.min(settings.maxSteps, Math.max(state.step, state.guiding ? 5 : 0));
@@ -83,6 +91,7 @@ function renderDots() {
 }
 function say(text, { speak = true } = {}) {
   els.coachReply.textContent = text;
+  syncPanel();
   if (speak && els.speakToggle.checked && "speechSynthesis" in window) {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text.replace(/^\[Demo\]\s*/, ""));
@@ -91,7 +100,8 @@ function say(text, { speak = true } = {}) {
   }
 }
 function showHighlight(h) {
-  if (!h) { els.highlight.hidden = true; return; }
+  state.targetLabel = h && h.label ? h.label : "";
+  if (!h) { els.highlight.hidden = true; syncPanel(); return; }
   els.highlight.hidden = false;
   els.highlight.style.left = (h.x / 10) + "%";
   els.highlight.style.top = (h.y / 10) + "%";
@@ -100,6 +110,7 @@ function showHighlight(h) {
   els.highlight.classList.toggle("flip", h.y < 90);
   els.highlightLabel.textContent = h.label || "Click here";
   els.highlightLabel.style.display = h.label ? "" : "none";
+  syncPanel();
 }
 function setBusy(b) { state.busy = b; els.thinking.hidden = !b; refreshChrome(); }
 
@@ -146,6 +157,7 @@ Rules:
 - If you cannot see what they mean, or the screen is unclear, say so plainly and ask them to open the right page. Never guess.
 - Short replies: 1-3 sentences, warm and direct, plain English.
 - If the task looks finished, say so and set done=true.
+- The frame may contain a small "Live Coach" floating panel window (the coach's own panel). Ignore it completely: never describe it, never tell the user to click anything inside it, and never highlight it. Guide only the app underneath.
 - Highlight: when your step points at one visible element, give its bounding box in normalized 0-1000 coordinates relative to the whole frame (x,y = top-left, w,h = size) and a short label. Otherwise highlight=null. Never highlight something you are not sure is there.
 
 Reply with ONLY a JSON object, no markdown fences:
@@ -161,6 +173,7 @@ Decide, in this order:
 2. If the screen is unchanged from what your last step expected, is still loading, shows something irrelevant to the goal, or they have not acted yet: wait=true and reply="" — stay silent, do not nag, do not repeat yourself.
 3. Otherwise give the SINGLE next step: reply = 1-2 short sentences naming the exact visible UI label to click/do. Never invent a button that is not visible. Never repeat your previous instruction word for word.
 - If they clicked the wrong thing, say what you see and how to get back, no blame.
+- The frame may contain a small "Live Coach" floating panel window (your own panel). Ignore it completely: never describe it, never instruct clicks inside it, never highlight it. Its presence or text changing is NOT a screen change by the user — if only the panel changed, wait=true.
 - Highlight: bounding box (normalized 0-1000, x,y top-left, w,h size) + short label for the one element to click next, or null. On wait/done, highlight=null.
 
 Reply with ONLY a JSON object, no markdown fences:
@@ -282,6 +295,7 @@ async function startSharing() {
     }
     log("Sharing started. Nothing is sent until you Ask or a change settles while guiding.");
     refreshChrome();
+    maybeAutoOpenPanel();
     return true;
   } catch (err) {
     const denied = err && (err.name === "NotAllowedError" || err.name === "AbortError");
@@ -488,6 +502,209 @@ async function manualAsk(question) {
   refreshChrome();
 }
 
+/* ---------------- floating coach panel ----------------
+   Document Picture-in-Picture (Chrome/Edge) gives an always-on-top mini
+   window over any app. Fallback: panel.html popup synced by postMessage.
+   Either way this page owns all state; the panel only sends actions and
+   renders snapshots. The panel will be visible in a whole-screen share —
+   the system prompts tell the brain to ignore it. */
+let pipWin = null, pipRefs = null, popupWin = null, panelSyncTimer = null;
+
+/*PURE-BEGIN*/
+function makeSnapshot(s, ui) {
+  return {
+    sharing: !!s.sharing, paused: !!s.paused, guiding: !!s.guiding,
+    busy: !!s.busy, step: s.step || 0,
+    showStep: (s.step || 0) > 0 || !!s.guiding,
+    statusMode: ui.statusMode || "idle", statusText: ui.statusText || "",
+    brainLabel: ui.brainLabel || "", reply: ui.reply || "",
+    guideStatus: ui.guideStatus || "", goal: ui.goal || "",
+    speak: !!ui.speak, targetLabel: ui.targetLabel || "",
+  };
+}
+function normalizePanelAction(action, payload) {
+  const p = payload || {};
+  switch (action) {
+    case "guide": return { action, goal: String(p.goal || "").trim().slice(0, 300) };
+    case "ask": return { action, question: String(p.question || "").trim().slice(0, 500) };
+    case "speak": return { action, speak: !!p.speak };
+    case "share": case "pause": case "stop": case "hello": case "panel-closed":
+      return { action };
+    default: return null;
+  }
+}
+/*PURE-END*/
+
+function panelSnapshot() {
+  return makeSnapshot(state, {
+    statusMode: state.statusMode, statusText: state.statusText,
+    brainLabel: els.brainLabel.textContent,
+    reply: els.coachReply.textContent,
+    guideStatus: els.guideStatus.textContent,
+    goal: els.goal.value, speak: els.speakToggle.checked,
+    targetLabel: state.targetLabel,
+  });
+}
+function renderPanelRefs(refs, snap) {
+  if (!refs) return;
+  const doc = refs.reply.ownerDocument;
+  refs.pill.className = "status-pill fp-pill " + snap.statusMode;
+  refs.status.textContent = snap.statusText;
+  refs.brain.textContent = snap.brainLabel;
+  refs.step.hidden = !snap.showStep;
+  refs.step.textContent = "Step " + snap.step;
+  refs.target.hidden = !snap.targetLabel;
+  refs.target.textContent = snap.targetLabel ? "🎯 Click: " + snap.targetLabel : "";
+  refs.thinking.hidden = !snap.busy;
+  if (snap.reply) refs.reply.textContent = snap.reply;
+  refs.guideStatus.textContent = snap.guideStatus;
+  if (doc.activeElement !== refs.goal) refs.goal.value = snap.goal;
+  refs.guide.textContent = snap.guiding ? "Stop guiding" : "Start guiding";
+  refs.share.disabled = snap.sharing;
+  refs.pause.disabled = !snap.sharing;
+  refs.pause.textContent = snap.paused ? "Resume" : "Pause";
+  refs.stop.disabled = !snap.sharing;
+  if (doc.activeElement !== refs.speak) refs.speak.checked = snap.speak;
+}
+function panelIsOpen() {
+  return !!((pipWin && !pipWin.closed) || (popupWin && !popupWin.closed));
+}
+function syncPanel() {
+  if (pipWin && pipWin.closed) { pipWin = null; pipRefs = null; }
+  if (popupWin && popupWin.closed) popupWin = null;
+  if (!panelIsOpen()) { stopPanelSyncTimer(); updateFloatBtn(); return; }
+  const snap = panelSnapshot();
+  if (pipRefs) renderPanelRefs(pipRefs, snap);
+  if (popupWin && !popupWin.closed) {
+    try { popupWin.postMessage({ type: "livecoach-state", snapshot: snap }, window.location.origin); }
+    catch (_) { /* popup navigated away; closed-check cleans up */ }
+  }
+  updateFloatBtn();
+}
+function startPanelSyncTimer() {
+  // Catches guide-status/log text changes that don't route through
+  // refreshChrome, and notices the panel being closed.
+  if (!panelSyncTimer) panelSyncTimer = setInterval(syncPanel, 600);
+}
+function stopPanelSyncTimer() {
+  if (panelSyncTimer) { clearInterval(panelSyncTimer); panelSyncTimer = null; }
+}
+function updateFloatBtn() {
+  const open = panelIsOpen();
+  els.floatBtn.setAttribute("aria-pressed", open ? "true" : "false");
+  els.floatBtn.lastChild.textContent = open ? " Close floating coach" : " Open floating coach";
+}
+function handlePanelAction(rawAction, payload) {
+  const a = normalizePanelAction(rawAction, payload);
+  if (!a) return;
+  if (a.action === "guide") {
+    if (state.guiding) stopGuiding();
+    else { if (a.goal) els.goal.value = a.goal; startGuiding(); }
+  } else if (a.action === "ask") {
+    manualAsk(a.question || "What should I click next?");
+  } else if (a.action === "share") {
+    startSharing();
+  } else if (a.action === "pause") {
+    togglePause();
+  } else if (a.action === "stop") {
+    stopSharing("Sharing stopped from the floating panel. Stream cleared, nothing stored.");
+  } else if (a.action === "speak") {
+    setSpeak(a.speak);
+  } else if (a.action === "panel-closed") {
+    popupWin = null;
+  }
+  syncPanel();
+}
+function onPanelMessage(e) {
+  if (e.origin !== window.location.origin) return;
+  if (!popupWin || e.source !== popupWin) return;
+  const d = e.data || {};
+  if (d.type === "livecoach-action") handlePanelAction(d.action, d);
+}
+function wirePanelRefs(refs) {
+  refs.goalForm.addEventListener("submit", (e) => {
+    e.preventDefault(); handlePanelAction("guide", { goal: refs.goal.value });
+  });
+  refs.askForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = refs.ask.value.trim(); refs.ask.value = "";
+    handlePanelAction("ask", { question: q });
+  });
+  refs.share.addEventListener("click", () => handlePanelAction("share"));
+  refs.pause.addEventListener("click", () => handlePanelAction("pause"));
+  refs.stop.addEventListener("click", () => handlePanelAction("stop"));
+  refs.speak.addEventListener("change", () => handlePanelAction("speak", { speak: refs.speak.checked }));
+}
+async function openPipPanel() {
+  const win = await window.documentPictureInPicture.requestWindow({ width: 400, height: 640 });
+  pipWin = win;
+  // Carry this page's styles + fonts into the PiP document.
+  document.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
+    const copy = win.document.createElement("link");
+    copy.rel = "stylesheet"; copy.href = link.href;
+    win.document.head.appendChild(copy);
+  });
+  win.document.title = "Live Coach — floating panel";
+  win.document.body.className = "pip-body";
+  win.document.body.appendChild(els.panelTemplate.content.cloneNode(true));
+  pipRefs = {};
+  win.document.querySelectorAll("[data-fp]").forEach((el) => { pipRefs[el.dataset.fp] = el; });
+  wirePanelRefs(pipRefs);
+  win.addEventListener("pagehide", () => {
+    if (pipWin === win) { pipWin = null; pipRefs = null; }
+    syncPanel();
+  });
+  startPanelSyncTimer();
+  syncPanel();
+  log("Floating coach open — it stays on top over your other apps. Type your goal there.");
+  return true;
+}
+function openPopupPanel() {
+  popupWin = window.open("panel.html", "liveCoachPanel", "popup,width=420,height=680");
+  if (!popupWin) {
+    popupWin = null;
+    els.floatBtn.classList.add("attention");
+    setTimeout(() => els.floatBtn.classList.remove("attention"), 3600);
+    log("Your browser blocked the floating coach popup. Allow popups for this site, then press Open floating coach again.");
+    say("I couldn't open the floating coach — your browser blocked the popup. Allow popups for this site, then press Open floating coach. In Chrome or Edge it opens as an always-on-top panel instead.", { speak: false });
+    return false;
+  }
+  popupWin.focus();
+  startPanelSyncTimer();
+  log("Floating coach popup open. Tip: Chrome/Edge gives an always-on-top panel instead.");
+  return true;
+}
+async function openFloatingPanel() {
+  if (panelIsOpen()) { syncPanel(); return true; }
+  if ("documentPictureInPicture" in window) {
+    try { return await openPipPanel(); }
+    catch (_) { return openPopupPanel(); } // PiP refused — popup is the fallback
+  }
+  return openPopupPanel();
+}
+async function maybeAutoOpenPanel() {
+  // Best effort: requestWindow needs a fresh user gesture, and the share
+  // picker may have consumed it. If refused, point at the button instead
+  // of silently failing — one click there always works.
+  if (panelIsOpen()) return;
+  if ("documentPictureInPicture" in window) {
+    try { await openPipPanel(); return; } catch (_) { /* fall through to hint */ }
+  }
+  els.floatBtn.classList.add("attention");
+  setTimeout(() => els.floatBtn.classList.remove("attention"), 3600);
+  log("Sharing is on. Press Open floating coach to keep the coach over your other app.");
+}
+function closeFloatingPanel() {
+  if (pipWin && !pipWin.closed) pipWin.close();
+  if (popupWin && !popupWin.closed) popupWin.close();
+  pipWin = null; pipRefs = null; popupWin = null;
+  stopPanelSyncTimer(); updateFloatBtn();
+}
+async function toggleFloatingPanel() {
+  if (panelIsOpen()) closeFloatingPanel();
+  else await openFloatingPanel();
+}
+
 /* ---------------- settings ---------------- */
 function loadSettingsIntoForm() {
   els.keyInput.value = settings.key;
@@ -551,10 +768,15 @@ els.askForm.addEventListener("submit", (e) => {
   els.askInput.value = "";
   manualAsk(q);
 });
-els.speakToggle.addEventListener("change", () => {
-  localStorage.setItem(LS.speak, els.speakToggle.checked ? "1" : "0");
-  if (!els.speakToggle.checked && "speechSynthesis" in window) speechSynthesis.cancel();
-});
+function setSpeak(on) {
+  els.speakToggle.checked = !!on;
+  localStorage.setItem(LS.speak, on ? "1" : "0");
+  if (!on && "speechSynthesis" in window) speechSynthesis.cancel();
+  syncPanel();
+}
+els.speakToggle.addEventListener("change", () => setSpeak(els.speakToggle.checked));
+els.floatBtn.addEventListener("click", () => toggleFloatingPanel());
+window.addEventListener("message", onPanelMessage);
 $("saveSettingsBtn").addEventListener("click", saveSettings);
 $("testKeyBtn").addEventListener("click", testKey);
 $("clearKeyBtn").addEventListener("click", () => {
@@ -566,6 +788,7 @@ $("clearKeyBtn").addEventListener("click", () => {
 });
 window.addEventListener("beforeunload", () => {
   if (state.stream) state.stream.getTracks().forEach((t) => t.stop());
+  closeFloatingPanel();
 });
 
 loadSettingsIntoForm();

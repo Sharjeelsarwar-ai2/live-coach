@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Coach — floating panel</title>
+<meta name="description" content="Floating Live Coach panel: type a goal, start guiding, and read each step while you work in another app.">
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="pip-body">
+  <!-- Same markup as #panelTemplate in index.html. This page is the popup
+       fallback for browsers without Document Picture-in-Picture; it holds
+       no state and no key — it talks to the main page via postMessage. -->
+  <div class="float-panel" id="floatPanel">
+    <header class="fp-head">
+      <span class="avatar" aria-hidden="true">M</span>
+      <div class="fp-title"><strong>Live Coach</strong><span data-fp="brain">Demo mode</span></div>
+      <span class="status-pill idle fp-pill" data-fp="pill" role="status"><span class="pill-dot"></span><span data-fp="status">Not sharing</span></span>
+    </header>
+    <div class="fp-meta">
+      <span class="step-badge" data-fp="step" hidden>Step 0</span>
+      <span class="fp-target" data-fp="target" hidden></span>
+      <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
+    </div>
+    <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
+    <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
+    <form data-fp="goalForm">
+      <label class="field-label" for="fpGoal">Your goal — say it once</label>
+      <input data-fp="goal" id="fpGoal" type="text" placeholder="Walk me through this…" autocomplete="off">
+      <button class="btn btn-gold btn-block" data-fp="guide" type="submit">Start guiding</button>
+    </form>
+    <form data-fp="askForm">
+      <label class="field-label" for="fpAsk">Ask manually, anytime</label>
+      <div class="ask-row">
+        <input data-fp="ask" id="fpAsk" type="text" placeholder="What should I click next?" autocomplete="off">
+        <button class="btn btn-emerald" type="submit">Ask</button>
+      </div>
+    </form>
+    <div class="fp-controls">
+      <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share</button>
+      <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
+      <button class="btn btn-danger btn-sm" data-fp="stop" type="button" disabled>Stop</button>
+      <label class="speak-toggle fp-speak">
+        <input type="checkbox" data-fp="speak" checked>
+        <span class="switch" aria-hidden="true"></span> Speak
+      </label>
+    </div>
+    <p class="fp-note" data-fp="note">Gold highlight is drawn on the main page preview — here you get the step and the button name.</p>
+  </div>
+<script src="panel.js"></script>
+</body>
+</html>

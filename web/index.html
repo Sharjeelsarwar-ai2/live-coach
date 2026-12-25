@@ -129,12 +129,16 @@
             Share screen</button>
           <button id="pauseBtn" class="btn btn-ghost" type="button" disabled>Pause</button>
           <button id="stopBtn" class="btn btn-danger" type="button" disabled>Stop</button>
+          <button id="floatBtn" class="btn btn-gold" type="button" aria-pressed="false">
+            <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2.5" stroke="currentColor" stroke-width="2.2"/><rect x="12.5" y="11" width="6" height="5" rx="1.2" fill="currentColor"/></svg>
+            Open floating coach</button>
           <label class="speak-toggle">
             <input type="checkbox" id="speakToggle" checked>
             <span class="switch" aria-hidden="true"></span> Speak steps
           </label>
         </div>
-        <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over this preview. Keep this tab visible beside the app you're setting up.</p>
+        <p class="honest-note"><strong>Working in another app?</strong> Press <b>Open floating coach</b> — a small always-on-top panel (Chrome/Edge) stays over any app, so you can type “Walk me through this…”, start guiding, ask, and read each step without coming back to this tab. It also tries to open by itself when sharing starts.</p>
+        <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over this preview — the floating panel shows the step and the name of the button to click. The floating panel itself may be visible in the shared frame; Mica is told to ignore it. (The desktop app excludes its panel from capture.)</p>
       </div>
 
       <!-- Controls -->
@@ -204,6 +208,7 @@
       <li class="reveal d2"><strong>Nothing stored.</strong> No server, no account, no recordings. Frames exist in memory for one request, then they're gone.</li>
       <li class="reveal d3"><strong>Key stays local.</strong> Your Gemini key lives in this browser's localStorage and goes only to Google. Remove it anytime in Settings.</li>
       <li class="reveal"><strong>Pause or stop instantly.</strong> Pause freezes guidance; Stop ends the share and clears the stream immediately.</li>
+      <li class="reveal d2"><strong>Floating panel, same rules.</strong> The always-on-top coach panel is just a remote control for this page — it holds no key and sends nothing itself. It may appear in the shared frame, and the coach is instructed to ignore it.</li>
       <li class="reveal d1"><strong>Keep secrets off-screen.</strong> Don't share passwords or banking while asking — and note Google may use free-tier content to improve its products.</li>
     </ul>
   </section>
@@ -213,6 +218,47 @@
   <span class="brand"><span class="brand-mark" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8.5" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="3" fill="currentColor"/></svg></span> Live Coach</span>
   <p>Built by Muhammad Sharjeel Sarwar. Guidance brain: Gemini vision with Mica's coaching prompt, through your own free key.</p>
 </footer>
+
+<!-- Floating coach panel markup: cloned into the Document Picture-in-Picture
+     window by app.js. panel.html carries the same markup for the popup fallback. -->
+<template id="panelTemplate">
+  <div class="float-panel">
+    <header class="fp-head">
+      <span class="avatar" aria-hidden="true">M</span>
+      <div class="fp-title"><strong>Live Coach</strong><span data-fp="brain">Demo mode</span></div>
+      <span class="status-pill idle fp-pill" data-fp="pill" role="status"><span class="pill-dot"></span><span data-fp="status">Not sharing</span></span>
+    </header>
+    <div class="fp-meta">
+      <span class="step-badge" data-fp="step" hidden>Step 0</span>
+      <span class="fp-target" data-fp="target" hidden></span>
+      <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
+    </div>
+    <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
+    <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
+    <form data-fp="goalForm">
+      <label class="field-label" for="fpGoal">Your goal — say it once</label>
+      <input data-fp="goal" id="fpGoal" type="text" placeholder="Walk me through this…" autocomplete="off">
+      <button class="btn btn-gold btn-block" data-fp="guide" type="submit">Start guiding</button>
+    </form>
+    <form data-fp="askForm">
+      <label class="field-label" for="fpAsk">Ask manually, anytime</label>
+      <div class="ask-row">
+        <input data-fp="ask" id="fpAsk" type="text" placeholder="What should I click next?" autocomplete="off">
+        <button class="btn btn-emerald" type="submit">Ask</button>
+      </div>
+    </form>
+    <div class="fp-controls">
+      <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share</button>
+      <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
+      <button class="btn btn-danger btn-sm" data-fp="stop" type="button" disabled>Stop</button>
+      <label class="speak-toggle fp-speak">
+        <input type="checkbox" data-fp="speak" checked>
+        <span class="switch" aria-hidden="true"></span> Speak
+      </label>
+    </div>
+    <p class="fp-note">Gold highlight is drawn on the main page preview — here you get the step and the button name. Keep this panel wherever it's handy; it stays on top.</p>
+  </div>
+</template>
 
 <script src="app.js"></script>
 </body>

@@ -22,13 +22,13 @@ const els = {
   statusPill: $("statusPill"), statusText: $("statusText"),
   brainLabel: $("brainLabel"), demoBanner: $("demoBanner"),
   shareBtn: $("shareBtn"), pauseBtn: $("pauseBtn"), stopBtn: $("stopBtn"),
-  speakToggle: $("speakToggle"), goal: $("goalInput"), guideBtn: $("guideBtn"),
+  speakToggle: $("speakToggle"), goal: null, guideBtn: null, // backup prompt only, built on panel-open failure
   guideStatus: $("guideStatus"), stepBadge: $("stepBadge"), stepDots: $("stepDots"),
-  coachReply: $("coachReply"), askForm: $("askForm"), askInput: $("askInput"),
+  coachReply: $("coachReply"), askForm: null, askInput: null,
   keyInput: $("keyInput"), modelInput: $("modelInput"), maxStepsInput: $("maxStepsInput"),
   settingsStatus: $("settingsStatus"), activityLog: $("activityLog"),
   previewCaption: $("previewCaption"), floatBtn: $("floatBtn"),
-  fallbackPrompt: $("fallbackPrompt"), fallbackLink: $("fallbackLink"),
+  fallbackPrompt: null, fallbackSlot: $("fallbackSlot"), fallbackTemplate: $("fallbackTemplate"),
   panelTemplate: $("panelTemplate"),
 };
 
@@ -74,7 +74,7 @@ function refreshChrome() {
   els.pauseBtn.disabled = !state.sharing;
   els.pauseBtn.textContent = state.paused ? "Resume" : "Pause";
   els.stopBtn.disabled = !state.sharing;
-  els.guideBtn.textContent = state.guiding ? "Stop guiding" : "Start guiding";
+  if (els.guideBtn) els.guideBtn.textContent = state.guiding ? "Stop guiding" : "Start guiding";
   els.stepBadge.hidden = state.step === 0 && !state.guiding;
   els.stepBadge.textContent = "Step " + state.step;
   renderDots();
@@ -431,11 +431,12 @@ function pollChanges() {
   }
 }
 
-async function startGuiding() {
-  const goal = els.goal.value.trim();
+async function startGuiding(goalOverride) {
+  const goal = (goalOverride != null ? goalOverride
+    : (els.goal ? els.goal.value : state.goal || "")).trim();
   if (!goal) {
-    els.guideStatus.textContent = "Type your goal first — one line is enough, e.g. \"Guide me through these settings\".";
-    els.goal.focus();
+    els.guideStatus.textContent = "Type your goal in the floating coach first — one line is enough, e.g. \"Guide me through these settings\".";
+    if (els.goal) els.goal.focus();
     return;
   }
   if (!state.sharing) {
@@ -565,7 +566,7 @@ function panelSnapshot() {
     brainLabel: els.brainLabel.textContent,
     reply: els.coachReply.textContent,
     guideStatus: els.guideStatus.textContent,
-    goal: els.goal.value, speak: els.speakToggle.checked,
+    goal: els.goal ? els.goal.value : (state.goal || ""), speak: els.speakToggle.checked,
     targetLabel: state.targetLabel, highlight: state.highlight,
   });
 }
@@ -689,7 +690,7 @@ function handlePanelAction(rawAction, payload) {
   if (!a) return;
   if (a.action === "guide") {
     if (state.guiding) stopGuiding();
-    else { if (a.goal) els.goal.value = a.goal; startGuiding(); }
+    else { startGuiding(a.goal || ""); }
   } else if (a.action === "ask") {
     manualAsk(a.question || "What should I click next?");
   } else if (a.action === "share") {
@@ -759,7 +760,7 @@ async function openPipPanel() {
   return true;
 }
 function openPopupPanel() {
-  popupWin = window.open("panel.html", "liveCoachPanel", "popup,width=440,height=720");
+  popupWin = window.open("panel.html?v=20261226c", "liveCoachPanel", "popup,width=440,height=720");
   if (!popupWin) {
     popupWin = null;
     els.floatBtn.classList.add("attention");
@@ -801,9 +802,25 @@ function closeFloatingPanel() {
   stopPanelSyncTimer(); updateFloatBtn();
 }
 function showFallbackPrompt() {
-  // One prompt panel by default (the floating popup); this backup only
-  // appears when the panel cannot open, so nobody is stuck without a prompt.
-  if (els.fallbackPrompt) els.fallbackPrompt.hidden = false;
+  // One prompt panel by default (the floating popup). The backup prompt is
+  // NOT in the main page DOM at load — it lives in a <template> and is only
+  // built here, after the floating panel actually failed to open.
+  if (els.fallbackPrompt) return;
+  if (!els.fallbackSlot || !els.fallbackTemplate) return;
+  els.fallbackSlot.appendChild(els.fallbackTemplate.content.cloneNode(true));
+  els.fallbackPrompt = $("fallbackPrompt");
+  els.goal = $("goalInput"); els.guideBtn = $("guideBtn");
+  els.askForm = $("askForm"); els.askInput = $("askInput");
+  if (state.goal) els.goal.value = state.goal;
+  els.guideBtn.addEventListener("click", () => (state.guiding ? stopGuiding() : startGuiding()));
+  els.goal.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!state.guiding) startGuiding(); } });
+  els.askForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = els.askInput.value.trim() || "What should I click next?";
+    els.askInput.value = "";
+    manualAsk(q);
+  });
+  refreshChrome();
 }
 async function toggleFloatingPanel() {
   if (panelIsOpen()) closeFloatingPanel();
@@ -865,14 +882,6 @@ async function testKey() {
 els.shareBtn.addEventListener("click", startSharing);
 els.pauseBtn.addEventListener("click", togglePause);
 els.stopBtn.addEventListener("click", () => stopSharing("Sharing stopped. Stream cleared, nothing stored."));
-els.guideBtn.addEventListener("click", () => (state.guiding ? stopGuiding() : startGuiding()));
-els.goal.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); if (!state.guiding) startGuiding(); } });
-els.askForm.addEventListener("submit", (e) => {
-  e.preventDefault();
-  const q = els.askInput.value.trim() || "What should I click next?";
-  els.askInput.value = "";
-  manualAsk(q);
-});
 function setSpeak(on) {
   els.speakToggle.checked = !!on;
   localStorage.setItem(LS.speak, on ? "1" : "0");
@@ -881,11 +890,6 @@ function setSpeak(on) {
 }
 els.speakToggle.addEventListener("change", () => setSpeak(els.speakToggle.checked));
 els.floatBtn.addEventListener("click", () => toggleFloatingPanel());
-els.fallbackLink.addEventListener("click", () => {
-  showFallbackPrompt();
-  els.fallbackPrompt.scrollIntoView({ behavior: "smooth", block: "center" });
-  els.goal.focus();
-});
 window.addEventListener("message", onPanelMessage);
 $("saveSettingsBtn").addEventListener("click", saveSettings);
 $("testKeyBtn").addEventListener("click", testKey);

@@ -234,3 +234,22 @@ body.pip-body{background:linear-gradient(165deg,var(--panel2),var(--ink) 75%);mi
 .fallback-note{color:#f3e2b3;font-size:.93rem;margin-bottom:.9rem}
 .fallback-prompt .btn-block{margin-top:1rem}
 .fallback-prompt .ask-form{margin-top:.4rem}
+
+/* v3-fix: no overlap, ever — normal flow, wrapping, shrinkable columns */
+[hidden]{display:none!important}
+.app-grid>*{min-width:0}
+.controls-col,.preview-col{min-width:0}
+.guide-card,.coach-card,.fallback-prompt,.settings{overflow-wrap:break-word}
+.guide-status,.fp-guide-status,.coach-card p,.fp-reply,.honest-note{overflow-wrap:break-word}
+.guide-head{flex-wrap:wrap;gap:.5rem}
+.fp-head{flex-wrap:wrap}
+.fp-title{min-width:0;flex:1 1 auto}
+.fp-pill{flex:none}
+.ask-row{min-width:0}
+.ask-row input{min-width:0}
+.share-controls .btn{max-width:100%}
+@media(max-width:560px){
+  .share-controls .btn{flex:1 1 42%}
+  .speak-toggle{margin-left:0}
+  .app-head-right{width:100%}
+}

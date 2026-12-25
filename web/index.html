@@ -9,7 +9,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css">
+<style>[hidden]{display:none!important}template{display:none!important}</style>
+<link rel="stylesheet" href="styles.css?v=20261226c">
 </head>
 <body>
 <header class="topbar">
@@ -137,8 +138,7 @@
             <span class="switch" aria-hidden="true"></span> Speak steps
           </label>
         </div>
-        <p class="honest-note"><strong>One prompt panel:</strong> the floating coach is where you type “Walk me through this…” and Ask — press <b>Open floating coach</b> and the small always-on-top panel (Chrome/Edge) stays over any app with your live shared screen, the gold highlight, and each step. It also tries to open by itself when sharing starts. This page keeps the big preview, status and Settings.</p>
-        <p class="honest-note"><button id="fallbackLink" class="link-btn" type="button">Can't open the floating panel?</button> A backup prompt box will appear here instead — only if you need it.</p>
+        <p class="honest-note"><strong>One prompt panel:</strong> the floating coach is where you type your goal and Ask — press <b>Open floating coach</b> and the small always-on-top panel (Chrome/Edge) stays over any app with your live shared screen, the gold highlight, and each step. It also tries to open by itself when sharing starts. This page keeps the big preview, status and Settings.</p>
         <p class="honest-note"><strong>Honest web limit:</strong> a browser can't detect clicks outside this page or draw on your real desktop. So the web coach watches for <em>screen changes</em> instead, and the gold highlight appears over the preview here and inside the floating panel, next to the step and the name of the button to click. The floating panel itself may be visible in the shared frame; Mica is told to ignore it. (The desktop app excludes its panel from capture.)</p>
       </div>
 
@@ -161,9 +161,12 @@
           </div>
         </div>
 
-        <!-- Backup prompt box: hidden by default. The floating panel is the
-             one prompt panel; this only appears if it can't open. -->
-        <div id="fallbackPrompt" class="fallback-prompt" hidden>
+        <!-- Backup prompt: NOT in the page flow. It lives in a template
+             and is only instantiated if the floating panel actually fails
+             to open. Default main page has NO goal/prompt panel. -->
+        <div id="fallbackSlot"></div>
+        <template id="fallbackTemplate">
+<div id="fallbackPrompt" class="fallback-prompt">
           <p class="fallback-note"><strong>Backup prompt box.</strong> The floating panel couldn't open, so prompt from here instead. Allow popups for this site (or use Chrome/Edge) to get the always-on-top panel.</p>
           <label class="field-label" for="goalInput">Your goal — say it once</label>
           <input id="goalInput" type="text" placeholder="e.g. Guide me through these settings" autocomplete="off">
@@ -176,6 +179,7 @@
             </div>
           </form>
         </div>
+        </template>
 
         <details class="settings" id="settingsBox">
           <summary>Settings — Gemini key &amp; model</summary>
@@ -276,6 +280,6 @@
   </div>
 </template>
 
-<script src="app.js"></script>
+<script src="app.js?v=20261226c"></script>
 </body>
 </html>

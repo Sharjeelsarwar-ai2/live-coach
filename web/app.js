@@ -37,6 +37,7 @@ const els = {
   settingsStatus: $("settingsStatus"), activityLog: $("activityLog"),
   previewCaption: $("previewCaption"), floatBtn: $("floatBtn"),
   micBtn: $("micBtn"), stuckBtn: $("stuckBtn"), recapBtn: $("recapBtn"),
+  nextBtn: $("nextBtn"), watchDot: $("watchDot"), watchText: $("watchText"),
   voiceTranscript: $("voiceTranscript"), voiceNote: $("voiceNote"),
   alertChips: $("alertChips"), errorChip: $("errorChip"), offTrackChip: $("offTrackChip"),
   recapSection: $("recapSection"), recapList: $("recapList"), recapEmpty: $("recapEmpty"),
@@ -51,17 +52,26 @@ const LS = { key: "livecoach.geminiKey", model: "livecoach.model",
              speak: "livecoach.speak", maxSteps: "livecoach.maxSteps" };
 const DEFAULT_MODEL = "gemini-3.5-flash-lite";
 const API_BASE = "https://generativelanguage.googleapis.com/v1beta/models";
-const COOLDOWN_MS = 4000, SETTLE_MS = 1000, POLL_MS = 400;
-const CHANGE_THRESHOLD = 6;      // mean abs diff (0-255) vs last sent frame
-const MOVING_THRESHOLD = 2.5;    // frame-to-frame diff = screen still moving
+const COOLDOWN_MS = 2500, SETTLE_MS = 800, POLL_MS = 300;
+const NUDGE_MS = 25000;          // no change after a step -> gentle nudge
+const ERROR_BACKOFF_MS = 10000;  // auto retry pause after a brain error
+const BUSY_WATCHDOG_MS = 45000;  // stuck in-flight flag reset
+const FETCH_TIMEOUT_MS = 30000;
+const THUMB_W = 96, THUMB_H = 54, GRID_COLS = 12, GRID_ROWS = 8;
 
 const state = {
   stream: null, sharing: false, paused: false, guiding: false, busy: false,
   step: 0, history: [], lastReply: "", goal: "", // history: [{reply, expect}]
   recap: [], lastError: null, lastOffTrack: null, lastHighlight: null,
   voiceListening: false, voiceTranscript: "",
-  lastCallAt: 0, lastSentThumb: null, prevThumb: null,
-  lastMoveAt: 0, pendingChange: false, pollTimer: null,
+  lastCallAt: 0, lastCallDoneAt: 0, lastSentThumb: null, prevThumb: null,
+  thumbMaskCells: [], lastMoveAt: 0, pendingChange: false, pendingReason: "",
+  pendingSince: 0, changedWhileLooking: false, recheckAt: 0,
+  watcherState: "idle", watcherText: "Not guiding", watchPulse: false,
+  lastStepAt: 0, nudgedForStep: 0, consecutiveWaits: 0,
+  errorBackoffUntil: 0, retryAvailable: false, lastGuideError: "",
+  busySince: 0, lastTickAt: 0, lastHeartbeatAt: 0, firstLookAt: 0,
+  pollTimer: null, pipPollTimer: null, tickWorker: null,
   demoAskCount: 0, manualSuspendUntil: 0,
   statusMode: "idle", statusText: "Not sharing", targetLabel: "", highlight: null,
   displaySurface: "", // 'monitor' | 'window' | 'browser' | 'unknown' once sharing
@@ -93,6 +103,13 @@ function refreshChrome() {
   els.pauseBtn.textContent = state.paused ? "Resume" : "Pause";
   els.stopBtn.disabled = !state.sharing;
   if (els.stuckBtn) els.stuckBtn.disabled = state.busy;
+  if (els.nextBtn) {
+    els.nextBtn.disabled = state.busy || !state.guiding;
+    els.nextBtn.textContent = state.retryAvailable ? "↻ Retry" : "I did it — Next →";
+  }
+  if (els.watchDot) els.watchDot.className = "watch-dot " + state.watcherState +
+    (state.watchPulse ? " pulse" : "");
+  if (els.watchText) els.watchText.textContent = state.watcherText;
   if (els.recapBtn) els.recapBtn.textContent =
     "Recap" + (state.recap.length ? " (" + state.recap.length + ")" : "");
   updateMicButtons();
@@ -153,7 +170,23 @@ function showHighlight(h) {
   syncPanel();
   sendFrameToPopup(); // popup overlay moves with the highlight immediately
 }
-function setBusy(b) { state.busy = b; els.thinking.hidden = !b; refreshChrome(); }
+function setBusy(b) {
+  state.busy = b;
+  state.busySince = b ? Date.now() : 0;
+  els.thinking.hidden = !b;
+  refreshChrome();
+}
+function setWatcher(wstate, text) {
+  const changed = state.watcherState !== wstate || state.watcherText !== text;
+  state.watcherState = wstate;
+  if (text) state.watcherText = text;
+  if (changed) refreshChrome();
+}
+function watchingText() {
+  return state.step > 0
+    ? "Watching your screen change — do step " + state.step + ", then I'll give the next one. (A browser can't see clicks outside this page, so I watch the screen itself.)"
+    : "Watching your screen change…";
+}
 
 /* ---------------- frame capture + change detection ----------------
    Every frame the coach looks at or shows goes through drawMaskedFrame:
@@ -242,16 +275,30 @@ function drawMaskedFrame(ctx, destW, destH, sourceVideo) {
   return true;
 }
 const thumbCanvas = document.createElement("canvas");
-thumbCanvas.width = 48; thumbCanvas.height = 27;
+thumbCanvas.width = THUMB_W; thumbCanvas.height = THUMB_H;
+function frameSourceVideo() {
+  // When the main tab is hidden behind the user's app, its <video> may
+  // stop presenting fresh frames; the always-on-top PiP preview video
+  // stays visible, so prefer it then.
+  if (document.hidden && pipRefs && pipRefs.video && pipRefs.video.videoWidth)
+    return pipRefs.video;
+  return els.video;
+}
 function grabThumb() {
-  if (!els.video.videoWidth) return null;
+  const v = frameSourceVideo();
+  if (!v || !v.videoWidth) return null;
   const ctx = thumbCanvas.getContext("2d", { willReadFrequently: true });
-  drawMaskedFrame(ctx, 48, 27);
-  const data = ctx.getImageData(0, 0, 48, 27).data;
-  const gray = new Float32Array(48 * 27);
+  drawMaskedFrame(ctx, THUMB_W, THUMB_H, v);
+  const data = ctx.getImageData(0, 0, THUMB_W, THUMB_H).data;
+  const gray = new Float32Array(THUMB_W * THUMB_H);
   for (let i = 0; i < gray.length; i++) {
     gray[i] = 0.299 * data[i * 4] + 0.587 * data[i * 4 + 1] + 0.114 * data[i * 4 + 2];
   }
+  // Cells covered by the anti-mirror mask are excluded from diffing:
+  // panel text/highlight changes under the mask are not user actions.
+  const masks = currentMaskRects(v.videoWidth, v.videoHeight);
+  state.thumbMaskCells = maskCellsFor(masks, v.videoWidth, v.videoHeight,
+                                      GRID_COLS, GRID_ROWS);
   return gray;
 }
 function meanDiff(a, b) {
@@ -261,13 +308,13 @@ function meanDiff(a, b) {
   return sum / a.length;
 }
 function captureMaskedCanvas(maxW) {
-  const v = els.video;
+  const v = frameSourceVideo();
   if (!v.videoWidth || !v.videoHeight) return null;
   const scale = Math.min(1, (maxW || 1280) / v.videoWidth);
   const c = document.createElement("canvas");
   c.width = Math.max(2, Math.round(v.videoWidth * scale));
   c.height = Math.max(2, Math.round(v.videoHeight * scale));
-  drawMaskedFrame(c.getContext("2d"), c.width, c.height);
+  drawMaskedFrame(c.getContext("2d"), c.width, c.height, v);
   return c;
 }
 function captureFrameBase64() {
@@ -396,9 +443,13 @@ async function geminiCall(systemPrompt, userText, frameB64) {
   if (frameB64) parts.push({ inline_data: { mime_type: "image/jpeg", data: frameB64 } });
   parts.push({ text: userText });
   let resp;
+  const aborter = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const abortTimer = aborter
+    ? setTimeout(() => aborter.abort(), FETCH_TIMEOUT_MS) : null;
   try {
     resp = await fetch(API_BASE + "/" + encodeURIComponent(settings.model) + ":generateContent", {
       method: "POST",
+      signal: aborter ? aborter.signal : undefined,
       headers: { "Content-Type": "application/json", "x-goog-api-key": settings.key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -406,9 +457,13 @@ async function geminiCall(systemPrompt, userText, frameB64) {
         generationConfig: { temperature: 0.2, maxOutputTokens: 500, responseMimeType: "application/json" },
       }),
     });
-  } catch (_) {
+  } catch (err) {
+    if (abortTimer) clearTimeout(abortTimer);
+    if (err && err.name === "AbortError")
+      throw new Error("Gemini took too long to answer (30s timeout). Tap Next to retry — guidance is still on.");
     throw new Error(errorMessage(0));
   }
+  if (abortTimer) clearTimeout(abortTimer);
   if (!resp.ok) {
     let body = "";
     try { body = await resp.text(); } catch (_) {}
@@ -563,17 +618,38 @@ function togglePause() {
   refreshChrome();
 }
 
-/* ---------------- guidance engine ---------------- */
-async function runGuideLook(reason) {
-  if (state.busy || !state.guiding || state.paused || !state.sharing) return;
-  if (state.step >= settings.maxSteps) {
+/* ---------------- guidance engine ----------------
+   v6 workflow fix (27 Dec 2026, Sharjeel: "it tells me step 1, then
+   it do not responds after i do step one"). Root causes fixed:
+   1. Change threshold was mean-diff > 6 on a 48x27 thumb — a toggle,
+      dropdown or small menu opening never reached it. Now a 96x54
+      multi-region diff (mean + hot cells, mask cells excluded).
+   2. The watcher timer lived only in the main tab, which Chrome
+      throttles hard once the user switches to their app. Ticks now
+      also come from a Web Worker, the always-on-top PiP window, and
+      the popup panel — whichever is alive.
+   3. Changes during a brain call were dropped (poll returned while
+      busy); they are now sampled and re-armed after the step lands.
+   4. wait / repeat / error could stall silently forever. Now: a
+      visible watcher status, one automatic recheck after a wait, a
+      25s nudge, an always-visible Next/Retry button, errors keep
+      guidance alive with backoff, and a busy watchdog + fetch
+      timeout mean the in-flight flag can never stick. */
+async function runGuideLook(reason, opts) {
+  const force = !!(opts && opts.force);
+  if (state.busy || !state.guiding || state.paused || !state.sharing) return false;
+  if (state.step >= settings.maxSteps && !force) {
     stopGuiding(false);
     say("That's " + settings.maxSteps + " auto steps — the session cap that protects your free quota. Press Start guiding again if you want to keep going.");
     els.guideStatus.textContent = "Stopped at the max auto steps cap (" + settings.maxSteps + "). Change it in Settings if you like.";
-    return;
+    setWatcher("idle", "Stopped at the step cap");
+    return false;
   }
   setBusy(true);
+  setWatcher("looking", "Looking at your screen…");
   state.lastCallAt = Date.now();
+  state.changedWhileLooking = false;
+  state.recheckAt = 0;
   const thumb = grabThumb();
   let result;
   try {
@@ -593,35 +669,65 @@ async function runGuideLook(reason) {
       result = await geminiCall(AUTO_SYSTEM_PROMPT, text, captureFrameBase64());
     }
   } catch (err) {
+    // Never silent death: guidance stays armed, error is shown + spoken
+    // briefly, auto-retry backs off, Next becomes Retry.
     setBusy(false);
-    stopGuiding(false);
+    state.lastCallDoneAt = Date.now();
+    state.retryAvailable = true;
+    state.lastGuideError = err.message;
+    state.errorBackoffUntil = Date.now() + ERROR_BACKOFF_MS;
+    state.pendingChange = false;
+    if (thumb) state.lastSentThumb = thumb;
     say(err.message, { speak: false });
-    els.guideStatus.textContent = "Auto-guidance stopped so it doesn't burn quota retrying. Fix the issue, then Start guiding again.";
-    log("Auto-guidance stopped after an error.");
+    els.guideStatus.textContent = "⚠ " + err.message +
+      " Guidance is still on — tap Retry when ready, or keep clicking and I'll try again automatically.";
+    log("Guide look failed (" + reason + ") — guidance kept alive, Retry armed.");
+    setWatcher("error", "Hit a problem — tap Retry, guidance is still on");
     refreshChrome();
-    return;
+    return false;
   }
   state.lastSentThumb = thumb;
   state.pendingChange = false;
+  state.lastCallDoneAt = Date.now();
+  state.retryAvailable = false;
+  state.lastGuideError = "";
   setBusy(false);
-  if (!state.guiding) return; // stopped while looking
+  if (!state.guiding) return true; // stopped while looking
+  const actedWhileLooking = state.changedWhileLooking;
+  state.changedWhileLooking = false;
 
   if (result.wait && !result.error && !result.offTrack) {
-    els.guideStatus.textContent = "Watching… (screen unchanged or loading — staying silent)";
-    log("Looked (" + reason + ") — coach chose to wait silently.");
+    state.consecutiveWaits++;
+    // One automatic recheck (screen may have been loading); after that,
+    // only a new change, the 25s nudge, or Next moves things — no loop.
+    if (state.consecutiveWaits === 1 && state.step > 0)
+      state.recheckAt = Date.now() + 7000;
+    els.guideStatus.textContent = "Watching your screen change… do step " +
+      Math.max(1, state.step) + ", or tap Next if you've already done it.";
+    log("Looked (" + reason + ") — coach chose to wait; " +
+        (state.recheckAt ? "one recheck armed." : "watching for the next change."));
+    setWatcher("watching", watchingText());
+    if (actedWhileLooking) armPending("screen changed while I was looking");
     refreshChrome();
-    return;
+    return true;
   }
-  if (result.reply && result.reply === state.lastReply) {
-    els.guideStatus.textContent = "Watching… (same step as before — not repeating it)";
-    log("Suppressed an exact repeat of the last step.");
+  if (result.reply && result.reply === state.lastReply &&
+      !result.error && !result.offTrack) {
+    els.guideStatus.textContent = "Still on step " + Math.max(1, state.step) +
+      " — do it and I'll watch for the change, or tap Next / I'm stuck.";
+    log("Suppressed an exact repeat of the last step; watcher stays armed.");
+    setWatcher("watching", watchingText());
+    if (actedWhileLooking) armPending("screen changed while I was looking");
     refreshChrome();
-    return;
+    return true;
   }
+  state.consecutiveWaits = 0;
   result.reply = finalizeReply(result);
   state.step++;
   state.history.push({ reply: result.reply, expect: result.expect || "" });
   state.lastReply = result.reply;
+  state.lastStepAt = Date.now();
+  state.nudgedForStep = 0;
   showHighlight(result.highlight);
   applyAlerts(result);
   recordStep(result, "auto");
@@ -629,30 +735,173 @@ async function runGuideLook(reason) {
   if (result.done) {
     els.guideStatus.textContent = "Goal complete in " + state.step + " step" + (state.step === 1 ? "" : "s") + ". Sharing stays on until you press Stop.";
     log("Goal complete. Guidance stopped; sharing continues until Stop.");
+    setWatcher("done", "Goal complete ✓");
     stopGuiding(false);
   } else {
-    els.guideStatus.textContent = "Step " + state.step + " given. Do it, and I'll watch for the screen to change…";
-    log("Auto step " + state.step + " (" + reason + ").");
+    els.guideStatus.textContent = "Step " + state.step +
+      " given. Do it — I'm watching your screen change and the next step will come by itself. Or tap Next.";
+    log("Auto step " + state.step + " (" + reason + "). Watcher armed.");
+    setWatcher("watching", watchingText());
+    if (actedWhileLooking) armPending("screen changed while I was looking");
   }
   refreshChrome();
+  return true;
 }
 
-function pollChanges() {
-  if (!state.guiding || state.paused || !state.sharing || state.busy) return;
-  if (Date.now() < state.manualSuspendUntil) return;
-  const thumb = grabThumb();
-  if (!thumb) return;
-  const now = Date.now();
-  if (state.prevThumb && meanDiff(thumb, state.prevThumb) > MOVING_THRESHOLD) {
-    state.lastMoveAt = now;
-    if (meanDiff(thumb, state.lastSentThumb) > CHANGE_THRESHOLD) state.pendingChange = true;
+function armPending(reason) {
+  if (!state.pendingChange) {
+    state.pendingChange = true;
+    state.pendingSince = Date.now();
   }
-  state.prevThumb = thumb;
-  const settled = now - state.lastMoveAt >= SETTLE_MS;
-  const cooled = now - state.lastCallAt >= COOLDOWN_MS;
-  if (state.pendingChange && settled && cooled) {
+  state.pendingReason = reason || "screen changed and settled";
+  state.lastMoveAt = Date.now();
+  setWatcher("change", "I saw your screen change — checking…");
+}
+
+/* Manual advance / retry: always available while guiding. */
+function forceNextStep() {
+  if (state.busy) return;
+  if (!state.guiding) {
+    els.guideStatus.textContent = "Start guiding first — type your goal in the floating coach.";
+    return;
+  }
+  state.pendingChange = false;
+  state.recheckAt = 0;
+  state.errorBackoffUntil = 0;
+  state.manualSuspendUntil = 0;
+  state.consecutiveWaits = 0;
+  log(state.retryAvailable ? "Retry tapped — looking again."
+                           : "Next tapped — forcing the next-step look.");
+  runGuideLook(state.retryAvailable
+    ? "user tapped Retry after an error"
+    : "user tapped Next — they did step " + Math.max(1, state.step),
+    { force: true });
+}
+
+/* One watcher tick. Called from several timer sources (main tab,
+   worker, PiP window, popup) because any one of them can be throttled
+   or hidden; deduped so overlapping ticks are harmless. */
+function tickWatcher(source) {
+  const now = Date.now();
+  if (now - state.lastTickAt < 120) return;
+  state.lastTickAt = now;
+  // Busy watchdog: a hung call must never freeze guidance forever.
+  if (state.busy && state.busySince && now - state.busySince > BUSY_WATCHDOG_MS) {
+    log("Watchdog reset a stuck look — guidance continues.");
+    setBusy(false);
+    state.retryAvailable = true;
+    setWatcher("error", "That look got stuck — tap Retry");
+  }
+  if (!state.guiding || state.paused || !state.sharing) return;
+  // First look (voice- or button-started, identical arming).
+  if (state.firstLookAt && now >= state.firstLookAt && !state.busy) {
+    state.firstLookAt = 0;
+    runGuideLook("guidance just started");
+    return;
+  }
+  // Sample the screen even while busy / suspended, so actions taken
+  // during a look are never lost.
+  const thumb = grabThumb();
+  if (thumb) {
+    const vsBaseline = regionDiff(thumb, state.lastSentThumb,
+                                  THUMB_W, THUMB_H, GRID_COLS, GRID_ROWS,
+                                  state.thumbMaskCells);
+    const vsPrev = regionDiff(thumb, state.prevThumb,
+                              THUMB_W, THUMB_H, GRID_COLS, GRID_ROWS,
+                              state.thumbMaskCells);
+    if (vsBaseline.significant && state.step > 0) {
+      if (state.busy) {
+        if (!state.changedWhileLooking) {
+          state.changedWhileLooking = true;
+          log("Screen changed while looking — will check again after this step.");
+        }
+      } else if (!state.pendingChange) {
+        armPending("screen changed and settled");
+      }
+      if (vsPrev.moving) state.lastMoveAt = now;
+    }
+    state.prevThumb = thumb;
+  }
+  // 25s safety-net nudge: never leave the user in silence.
+  if (!state.busy && state.step > 0 && state.lastStepAt &&
+      now - state.lastStepAt >= NUDGE_MS &&
+      state.nudgedForStep !== state.step) {
+    state.nudgedForStep = state.step;
+    const msg = "Still on step " + state.step +
+      "? Do it and I'll watch for the change — or tap Next if it's done, or I'm stuck for a smaller step.";
+    els.guideStatus.textContent = msg;
+    setWatcher("nudged", msg);
+    if (els.speakToggle.checked && "speechSynthesis" in window) {
+      speechSynthesis.cancel();
+      speechSynthesis.speak(new SpeechSynthesisUtterance(
+        "Still on step " + state.step + "? Tap Next if it's done, or I'm stuck."));
+    }
+    log("Nudged after " + Math.round(NUDGE_MS / 1000) + "s without a detected change.");
+    refreshChrome();
+  }
+  if (state.busy) return;
+  // Automatic recheck after a wait (loading screens).
+  if (state.recheckAt && now >= state.recheckAt &&
+      now >= state.errorBackoffUntil) {
+    state.recheckAt = 0;
+    runGuideLook("recheck after waiting (screen may have finished loading)");
+    return;
+  }
+  const decision = watcherDecision({
+    pending: state.pendingChange, now,
+    lastMoveAt: state.lastMoveAt, settleMs: SETTLE_MS,
+    lastCallDoneAt: state.lastCallDoneAt, cooldownMs: COOLDOWN_MS,
+    manualSuspendUntil: state.manualSuspendUntil,
+    errorBackoffUntil: state.errorBackoffUntil,
+  });
+  if (decision.fire) {
+    const reason = state.pendingReason || "screen changed and settled";
     state.pendingChange = false;
-    runGuideLook("screen changed and settled");
+    runGuideLook(reason);
+    return;
+  }
+  // Heartbeat: visible proof the watcher is alive (~1s pulse).
+  if (now - state.lastHeartbeatAt >= 1000) {
+    state.lastHeartbeatAt = now;
+    state.watchPulse = !state.watchPulse;
+    refreshChrome();
+  }
+}
+function pollChanges() { tickWatcher("main"); }
+
+/* Timer sources that survive the main tab being hidden behind the
+   user's app: a blob Web Worker (not visibility-throttled) plus the
+   PiP window's own interval (always on top = always visible). The
+   popup panel also sends tick messages. All deduped in tickWatcher. */
+function startTickSources() {
+  if (!state.pollTimer) state.pollTimer = setInterval(pollChanges, POLL_MS);
+  if (pipWin && !pipWin.closed && !state.pipPollTimer) {
+    try { state.pipPollTimer = pipWin.setInterval(() => tickWatcher("pip"), POLL_MS); }
+    catch (_) { state.pipPollTimer = null; }
+  }
+  if (!state.tickWorker && typeof Worker !== "undefined") {
+    try {
+      const src = "setInterval(function(){postMessage('tick')}," + POLL_MS + ");";
+      state.tickWorker = new Worker(
+        URL.createObjectURL(new Blob([src], { type: "text/javascript" })));
+      state.tickWorker.onmessage = () => tickWatcher("worker");
+      state.tickWorker.onerror = () => {
+        try { state.tickWorker.terminate(); } catch (_) {}
+        state.tickWorker = null;
+      };
+    } catch (_) { state.tickWorker = null; }
+  }
+}
+function stopTickSources() {
+  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  if (state.pipPollTimer) {
+    try { if (pipWin && !pipWin.closed) pipWin.clearInterval(state.pipPollTimer); }
+    catch (_) {}
+    state.pipPollTimer = null;
+  }
+  if (state.tickWorker) {
+    try { state.tickWorker.terminate(); } catch (_) {}
+    state.tickWorker = null;
   }
 }
 
@@ -672,28 +921,37 @@ async function startGuiding(goalOverride) {
   state.goal = goal;
   state.guiding = true;
   state.step = 0; state.history = []; state.lastReply = "";
-  state.lastSentThumb = null; state.prevThumb = null; state.pendingChange = false;
-  state.lastMoveAt = Date.now(); state.lastCallAt = 0;
+  state.lastSentThumb = null; state.prevThumb = null;
+  state.pendingChange = false; state.changedWhileLooking = false;
+  state.recheckAt = 0; state.consecutiveWaits = 0;
+  state.retryAvailable = false; state.errorBackoffUntil = 0;
+  state.manualSuspendUntil = 0; state.nudgedForStep = 0;
+  state.lastStepAt = 0; state.lastCallDoneAt = 0;
+  state.lastMoveAt = Date.now();
   applyAlerts(null);
   showHighlight(null);
   els.guideStatus.textContent = settings.key
-    ? "Guiding: \"" + goal + "\" — looking at your screen now, then watching for changes after each click."
+    ? "Guiding: \"" + goal + "\" — looking at your screen now. After each step I watch your screen change and give the next one by itself."
     : "Demo guiding: \"" + goal + "\" — walking the fixed 3-step demo. Add a free key for real guidance.";
-  log("Auto-guidance started" + (settings.key ? "" : " (demo)") + ".");
-  if (state.pollTimer) clearInterval(state.pollTimer);
-  state.pollTimer = setInterval(pollChanges, POLL_MS);
+  log("Auto-guidance started" + (settings.key ? "" : " (demo)") +
+      " — watcher armed (worker + panel ticks).");
+  setWatcher("looking", "Looking at your screen for step 1…");
+  startTickSources();
   refreshChrome();
-  // First look: give the preview a moment to have a frame.
-  setTimeout(() => { if (state.guiding) runGuideLook("guidance just started"); }, 600);
+  // First look via the watcher tick (survives tab hiding), ~500ms for a frame.
+  state.firstLookAt = Date.now() + 500;
 }
 function stopGuiding(announce = true) {
-  if (!state.guiding) return;
+  if (!state.guiding) { stopTickSources(); return; }
   state.guiding = false;
   state.pendingChange = false;
-  if (state.pollTimer) { clearInterval(state.pollTimer); state.pollTimer = null; }
+  state.firstLookAt = 0;
+  state.recheckAt = 0;
+  stopTickSources();
   if (announce) {
     els.guideStatus.textContent = "Guiding stopped. Sharing stays on until you press Stop — or Ask manually anytime.";
     log("Auto-guidance stopped by you.");
+    setWatcher("idle", "Not guiding");
   }
   refreshChrome();
 }
@@ -706,7 +964,7 @@ async function manualAsk(question) {
     if (!ok) return;
   }
   if (state.paused) { say("We're paused, so I can't see your screen. Press Resume, then ask again.", { speak: false }); return; }
-  state.manualSuspendUntil = Date.now() + 12000; // don't talk over a manual answer
+  state.manualSuspendUntil = Date.now() + 5000; // brief: don't talk over a manual answer
   setBusy(true);
   let result;
   try {
@@ -735,7 +993,7 @@ async function manualAsk(question) {
   state.lastSentThumb = grabThumb();
   result.reply = finalizeReply(result);
   if (result.reply) {
-    if (state.guiding) { state.step++; state.history.push({ reply: result.reply, expect: result.expect || "" }); state.lastReply = result.reply; }
+    if (state.guiding) { state.step++; state.history.push({ reply: result.reply, expect: result.expect || "" }); state.lastReply = result.reply; state.lastStepAt = Date.now(); state.nudgedForStep = 0; state.consecutiveWaits = 0; setWatcher("watching", watchingText()); }
     showHighlight(result.highlight);
     applyAlerts(result);
     recordStep(result, "ask");
@@ -767,6 +1025,11 @@ function makeSnapshot(s, ui) {
     errorChip: ui.errorChip || "", offTrackChip: ui.offTrackChip || "",
     voiceListening: !!ui.voiceListening, voiceSupported: ui.voiceSupported !== false,
     recapCount: ui.recapCount || 0,
+    watcherState: ui.watcherState || "idle", watcherText: ui.watcherText || "",
+    watchPulse: !!ui.watchPulse,
+    nextLabel: ui.retryAvailable ? "↻ Retry" : "I did it — Next →",
+    nextDisabled: !!s.busy || !s.guiding,
+    stopGuideDisabled: !s.guiding,
     previewEmpty: !s.sharing,
   };
 }
@@ -792,7 +1055,7 @@ function normalizePanelAction(action, payload) {
     case "speak": return { action, speak: !!p.speak };
     case "voice": return { action, transcript: String(p.transcript || "").trim().slice(0, 500) };
     case "share": case "pause": case "stop": case "hello": case "panel-closed":
-    case "stuck": case "recap":
+    case "stuck": case "recap": case "next": case "stop-guide": case "tick":
       return { action };
     default: return null;
   }
@@ -1107,6 +1370,76 @@ function recapHtml(goal, entries, generatedAt) {
     " · Thumbnails are masked frames (coach panel painted over). Recorded locally by Live Coach; exported by you.</footer>" +
     "</body></html>";
 }
+
+/* ---- v6 watcher: multi-region diff + firing decision (pure) ----
+   The old gate was mean-diff > 6 over the whole frame: a toggle or a
+   small dropdown changes too few pixels to ever reach it, so guidance
+   stalled after step 1. Region diffing catches local changes while
+   ignoring masked coach cells, the clock corner, and cursor noise. */
+function maskCellsFor(masks, streamW, streamH, cols, rows) {
+  const cells = [];
+  if (!masks || !streamW || !streamH) return cells;
+  for (const m of masks) {
+    const c0 = Math.max(0, Math.floor(m.x / streamW * cols));
+    const c1 = Math.min(cols - 1, Math.floor((m.x + m.w) / streamW * cols));
+    const r0 = Math.max(0, Math.floor(m.y / streamH * rows));
+    const r1 = Math.min(rows - 1, Math.floor((m.y + m.h) / streamH * rows));
+    for (let r = r0; r <= r1; r++)
+      for (let c = c0; c <= c1; c++) cells.push(r * cols + c);
+  }
+  return cells;
+}
+function regionDiff(a, b, w, h, cols, rows, ignoreCells) {
+  const none = { mean: 0, hotCells: 0, maxCell: 0, significant: false, moving: false };
+  if (!a || !b || a.length !== b.length || !w || !h) return none;
+  const ignore = new Set(ignoreCells || []);
+  const cellW = w / cols, cellH = h / rows;
+  let total = 0, counted = 0, hotCells = 0, maxCell = 0, maxCellIdx = -1;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      if (ignore.has(idx)) continue;
+      // Clock corner (bottom-right) and window-control corner
+      // (top-right) churn on their own — never a user step by itself.
+      if ((r === rows - 1 && c >= cols - 2) || (r === 0 && c === cols - 1))
+        continue;
+      let sum = 0, n = 0;
+      const y0 = Math.floor(r * cellH), y1 = Math.floor((r + 1) * cellH);
+      const x0 = Math.floor(c * cellW), x1 = Math.floor((c + 1) * cellW);
+      for (let y = y0; y < y1; y++)
+        for (let x = x0; x < x1; x++) {
+          sum += Math.abs(a[y * w + x] - b[y * w + x]); n++;
+        }
+      if (!n) continue;
+      const cellMean = sum / n;
+      total += sum; counted += n;
+      if (cellMean >= 10) hotCells++;
+      if (cellMean > maxCell) { maxCell = cellMean; maxCellIdx = idx; }
+    }
+  }
+  if (!counted) return none;
+  const mean = total / counted;
+  // Clock corner (top/bottom right) alone is not a user step.
+  const maxCol = maxCellIdx % cols, maxRow = Math.floor(maxCellIdx / cols);
+  const clockCorner = maxCol >= cols - 2 && (maxRow === 0 || maxRow === rows - 1);
+  const significant = mean >= 2.0 || hotCells >= 2 ||
+    (maxCell >= 24 && !clockCorner);
+  const moving = mean >= 0.9 || hotCells >= 1 || maxCell >= 14;
+  return { mean, hotCells, maxCell, significant, moving };
+}
+function watcherDecision(o) {
+  if (!o.pending) return { fire: false, why: "no-change" };
+  if (o.now < (o.manualSuspendUntil || 0)) return { fire: false, why: "suspended" };
+  if (o.now < (o.errorBackoffUntil || 0)) return { fire: false, why: "error-backoff" };
+  if (o.now - (o.lastMoveAt || 0) < o.settleMs) return { fire: false, why: "settling" };
+  if (o.lastCallDoneAt && o.now - o.lastCallDoneAt < o.cooldownMs)
+    return { fire: false, why: "cooldown" };
+  return { fire: true, why: "settled-change" };
+}
+function nudgeDue(o) {
+  return !!(o.guiding && !o.busy && o.step > 0 && o.lastStepAt != null &&
+    o.now - o.lastStepAt >= o.nudgeMs && o.nudgedForStep !== o.step);
+}
 /*PURE-END*/
 
 function panelSnapshot() {
@@ -1122,6 +1455,8 @@ function panelSnapshot() {
     voiceListening: state.voiceListening,
     voiceSupported: !!speechRecognitionCtor(window),
     recapCount: state.recap.length,
+    watcherState: state.watcherState, watcherText: state.watcherText,
+    watchPulse: state.watchPulse, retryAvailable: state.retryAvailable,
   });
 }
 function renderPanelRefs(refs, snap) {
@@ -1139,7 +1474,7 @@ function renderPanelRefs(refs, snap) {
   refs.guideStatus.textContent = snap.guideStatus;
   if (doc.activeElement !== refs.goal) refs.goal.value = snap.goal;
   refs.guide.textContent = snap.guiding ? "Stop guiding" : "Start guiding";
-  refs.share.disabled = snap.sharing;
+  refs.share.disabled = false;
   refs.pause.disabled = !snap.sharing;
   refs.pause.textContent = snap.paused ? "Resume" : "Pause";
   refs.stop.disabled = !snap.sharing;
@@ -1153,6 +1488,11 @@ function renderPanelRefs(refs, snap) {
     refs.mic.textContent = snap.voiceListening ? "● Listening… tap to stop" : "🎙 Talk";
   }
   if (refs.stuck) refs.stuck.disabled = !!snap.busy;
+  if (refs.next) { refs.next.disabled = !!snap.nextDisabled; refs.next.textContent = snap.nextLabel || "I did it — Next →"; }
+  if (refs.stopGuide) refs.stopGuide.disabled = !!snap.stopGuideDisabled;
+  if (refs.watchDot) refs.watchDot.className = "watch-dot " + (snap.watcherState || "idle") + (snap.watchPulse ? " pulse" : "");
+  if (refs.watchText) refs.watchText.textContent = snap.watcherText || "";
+  if (refs.share) refs.share.textContent = snap.sharing ? "Stop share" : "Share screen";
   if (refs.recap) refs.recap.textContent = "Recap" + (snap.recapCount ? " (" + snap.recapCount + ")" : "");
   if (refs.voiceNote && snap.voiceSupported === false)
     refs.voiceNote.textContent = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works, and the browser's speech service may process audio when voice is used; audio is never sent to Gemini.";
@@ -1261,8 +1601,16 @@ function handlePanelAction(rawAction, payload) {
     else { startGuiding(a.goal || ""); }
   } else if (a.action === "ask") {
     manualAsk(a.question || "What should I click next?");
+  } else if (a.action === "next") {
+    forceNextStep();
+  } else if (a.action === "stop-guide") {
+    stopGuiding();
+  } else if (a.action === "tick") {
+    tickWatcher("popup");
+    return; // ticks must not flood syncPanel
   } else if (a.action === "share") {
-    startSharing();
+    if (state.sharing) stopSharing("Sharing stopped from the floating panel. Stream cleared, nothing stored.");
+    else startSharing();
   } else if (a.action === "pause") {
     togglePause();
   } else if (a.action === "stop") {
@@ -1301,10 +1649,12 @@ function wirePanelRefs(refs) {
   refs.speak.addEventListener("change", () => handlePanelAction("speak", { speak: refs.speak.checked }));
   if (refs.mic) refs.mic.addEventListener("click", () => toggleVoice());
   if (refs.stuck) refs.stuck.addEventListener("click", () => handlePanelAction("stuck"));
+  if (refs.next) refs.next.addEventListener("click", () => handlePanelAction("next"));
+  if (refs.stopGuide) refs.stopGuide.addEventListener("click", () => handlePanelAction("stop-guide"));
   if (refs.recap) refs.recap.addEventListener("click", () => handlePanelAction("recap"));
 }
 async function openPipPanel() {
-  const win = await window.documentPictureInPicture.requestWindow({ width: 420, height: 640 });
+  const win = await window.documentPictureInPicture.requestWindow({ width: 440, height: 780 });
   pipWin = win;
   // Carry this page's styles + fonts into the PiP document.
   document.querySelectorAll('link[rel="stylesheet"]').forEach((link) => {
@@ -1328,17 +1678,18 @@ async function openPipPanel() {
     });
   }
   win.addEventListener("pagehide", () => {
-    if (pipWin === win) { pipWin = null; pipRefs = null; pipRafId = null; }
+    if (pipWin === win) { pipWin = null; pipRefs = null; pipRafId = null; state.pipPollTimer = null; }
     syncPanel();
   });
   startPanelSyncTimer();
   startPipPreviewLoop();
+  if (state.guiding) startTickSources(); // PiP interval survives tab hiding
   syncPanel();
   log("Floating coach open — it stays on top over your other apps. Type your goal there.");
   return true;
 }
 function openPopupPanel() {
-  popupWin = window.open("panel.html?v=20261227a", "liveCoachPanel", "popup,width=440,height=720");
+  popupWin = window.open("panel.html?v=20261227b", "liveCoachPanel", "popup,width=440,height=720");
   if (!popupWin) {
     popupWin = null;
     els.floatBtn.classList.add("attention");
@@ -1554,7 +1905,7 @@ async function imStuck() {
     if (!ok) { say("Share your screen first, then press I'm stuck and I'll zoom in and find a smaller step.", { speak: false }); return; }
   }
   if (state.paused) { say("We're paused, so I can't see your screen. Press Resume, then I'm stuck.", { speak: false }); return; }
-  state.manualSuspendUntil = Date.now() + 12000;
+  state.manualSuspendUntil = Date.now() + 5000;
   setBusy(true);
   let result;
   try {
@@ -1590,7 +1941,7 @@ async function imStuck() {
   state.lastSentThumb = grabThumb();
   result.reply = finalizeReply(result);
   if (result.reply) {
-    if (state.guiding) { state.step++; state.history.push({ reply: result.reply, expect: result.expect || "" }); state.lastReply = result.reply; }
+    if (state.guiding) { state.step++; state.history.push({ reply: result.reply, expect: result.expect || "" }); state.lastReply = result.reply; state.lastStepAt = Date.now(); state.nudgedForStep = 0; state.consecutiveWaits = 0; setWatcher("watching", watchingText()); }
     showHighlight(result.highlight);
     applyAlerts(result);
     recordStep(result, "stuck");
@@ -1768,6 +2119,8 @@ els.speakToggle.addEventListener("change", () => setSpeak(els.speakToggle.checke
 els.floatBtn.addEventListener("click", () => toggleFloatingPanel());
 if (els.micBtn) els.micBtn.addEventListener("click", toggleVoice);
 if (els.stuckBtn) els.stuckBtn.addEventListener("click", imStuck);
+if (els.nextBtn) els.nextBtn.addEventListener("click", forceNextStep);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) tickWatcher("visible"); });
 if (els.recapBtn) els.recapBtn.addEventListener("click", focusRecap);
 if (els.downloadRecapBtn) els.downloadRecapBtn.addEventListener("click", downloadRecap);
 if (els.copyRecapBtn) els.copyRecapBtn.addEventListener("click", copyRecap);

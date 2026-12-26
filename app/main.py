@@ -1,4 +1,4 @@
-"""Live Coach v0.6 - voice-in, recap, stuck, error reader, go-back.
+"""Live Coach v0.7 - voice-in, recap, stuck, error reader, go-back, Next/nudge.
 
 Run GUI:      python main.py
 Selftest:     python main.py --selftest
@@ -539,6 +539,11 @@ class CoachPanel:
             height=42, press_command=lambda: self._voice_press("button"),
             release_command=lambda: self._voice_release("button"))
         self.btn_voice.pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self.btn_next = RoundedButton(
+            actions, "I did it - Next", self.next_step, bg=GUIDE,
+            fg=COLORS["guide_text"], height=42)
+        self.btn_next.configure(width=150)
+        self.btn_next.pack(side="left", padx=(0, 8))
         self.btn_stuck = RoundedButton(
             actions, "I'm stuck", self.im_stuck, bg=CARD_RAISED, fg=FG,
             height=42)
@@ -551,6 +556,8 @@ class CoachPanel:
         self.btn_recap.pack(side="left")
         ToolTip(self.btn_voice, "Hold and speak, release to send. "
                                 "Or hold F8 / Ctrl+Space anywhere.")
+        ToolTip(self.btn_next, "Done this step? Force the next-step "
+                               "look now (also Retry after an error)")
         ToolTip(self.btn_stuck, "Zoom in on the last highlight and "
                                 "get a simpler, smaller step")
         ToolTip(self.btn_recap, "Step checklist with masked "
@@ -970,6 +977,11 @@ class CoachPanel:
         self._draw_header()
 
     def _refresh_guide_ui(self):
+        if getattr(self, "btn_next", None) is not None:
+            self.btn_next.configure_button(
+                enabled=self.guiding,
+                text="Retry" if self.engine.retry_available
+                else "I did it - Next")
         if self.guiding:
             self.btn_guide.configure_button(text="■  Stop guiding",
                                             bg=COLORS["danger"], fg="white")
@@ -1246,6 +1258,20 @@ class CoachPanel:
                 pass
         return False
 
+    def next_step(self):
+        if not self.guiding:
+            self.guide_status.configure(
+                text="Start guiding first, then Next moves you on.",
+                fg=MUTED)
+            return
+        if self.engine.force_next():
+            self._log("Next tapped - forcing the next-step look.")
+            self.guide_status.configure(
+                text="Looking at your screen for the next step...",
+                fg=COLORS["teal"])
+            self._maybe_fire_guide()
+        self._refresh_guide_ui()
+
     def _drain_clicks(self):
         try:
             while True:
@@ -1289,7 +1315,7 @@ class CoachPanel:
             try:
                 result = brain.guide(goal, history, frame, reason)
             except Exception as e:
-                result = {"say": f"Coach error: {e}. Auto-guidance stopped.",
+                result = {"say": f"Coach error: {e}. Guidance is still on.",
                           "highlight": None, "done": False,
                           "wait": False, "error": True}
             self.results.put(("guide", (result, frame)))
@@ -1346,14 +1372,14 @@ class CoachPanel:
             self._log("auto: same instruction as last step - not "
                       "repeating it, waiting longer.")
         elif kind == "error":
-            say = action.get("say") or "Auto-guidance stopped."
+            say = action.get("say") or "Coach error."
             self._set_reply(say)
-            self.coach_state.configure(text="")
-            self._log(f"auto-guidance stopped on error: {say[:120]}")
-            self.guiding = False
+            self.coach_state.configure(text="still watching - tap Next to retry")
+            self._log(f"auto-guidance error (kept alive): {say[:120]}")
             self.guide_status.configure(
-                text="Guidance stopped (see message above). Fix it, "
-                     "then press Start guiding again.", fg=GOLD)
+                text="Guidance is still on - tap I did it - Next to "
+                     "retry, or keep clicking and I will try again.",
+                fg=GOLD)
             self._refresh_guide_ui()
             return
         self._refresh_guide_ui()
@@ -1429,6 +1455,16 @@ class CoachPanel:
             self._refresh_preview_status()
             self._pulse_on = not self._pulse_on
             self._pulse_tick += 1
+            if self.guiding and self.engine.nudge_due():
+                self.engine.mark_nudged()
+                msg = (f"Still on step {self.engine.step}? Click when "
+                       "ready, tap I did it - Next, or I'm stuck.")
+                self.guide_status.configure(text=msg, fg=GOLD)
+                self._log("nudge: 25s without a new step.")
+                if self.speak_var.get():
+                    self.speaker.speak(
+                        f"Still on step {self.engine.step}? "
+                        "Tap Next if it is done, or I'm stuck.")
             if self.state == "sharing" or self.guiding:
                 self._draw_header()
                 self._draw_dots()

@@ -818,13 +818,39 @@ def run():
             "parse_voice_command", "make_crop", "remap_highlight",
             "screen_error", "off_track", "asksaveasfilename",
             "clipboard_append", "exclude_tk_window(win)",
-            "Live Coach v0.6"))
+            "Live Coach v0.7", "I did it - Next",
+            "force_next", "nudge_due"))
         ok = ok and SHORTCUTS["<F8>"] == "voice_talk" \
             and SHORTCUTS["<Control-space>"] == "voice_talk" \
             and "mss" in req and "pillow" in req \
             and len([l for l in req.splitlines() if l.strip()]) == 2
         return ok, "voice/stuck/recap wired; requirements still 2 lines"
-    check("v0.6 main wiring + light deps", t_main_wiring_v06)
+    check("v0.7 main wiring + light deps", t_main_wiring_v06)
+
+    def t_engine_next_nudge_error():
+        e = _engine()
+        e.poll(now=100.5)
+        e.complete({"say": "Click Settings.", "expect": "settings"}, now=101.0)
+        nudge = (not e.nudge_due(now=120.0) and e.nudge_due(now=127.0))
+        e.mark_nudged()
+        nudge = nudge and not e.nudge_due(now=200.0)
+        # Next forces a look despite cooldown/backoff.
+        forced = e.force_next(now=130.0)
+        act = e.poll(now=130.1)
+        # Brain error keeps watching with Retry armed, Next recovers.
+        a = e.complete({"say": "Coach error.", "error": True}, now=131.0)
+        alive = (a["kind"] == "error" and e.state == "watching"
+                 and e.retry_available)
+        e.force_next(now=132.0)
+        act2 = e.poll(now=132.1)
+        b = e.complete({"say": "Click Display.", "expect": "display"},
+                       now=133.0)
+        ok = (nudge and forced and act and act["reason"] == "you tapped Next"
+              and alive and act2 and act2["reason"] == "retry after error"
+              and b["kind"] == "instruction" and e.step == 2
+              and not e.retry_available)
+        return ok, "Next forces look, 25s nudge once, error->Retry recovers"
+    check("engine Next + nudge + error retry", t_engine_next_nudge_error)
 
 
     print(f"\n{sum(results)}/{len(results)} checks passed")

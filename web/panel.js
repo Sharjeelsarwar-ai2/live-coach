@@ -41,7 +41,11 @@ fp.askForm.addEventListener("submit", (e) => {
 });
 fp.share.addEventListener("click", () => send("share"));
 fp.pause.addEventListener("click", () => send("pause"));
-fp.stop.addEventListener("click", () => send("stop"));
+if (fp.next) fp.next.addEventListener("click", () => send("next"));
+if (fp.stopGuide) fp.stopGuide.addEventListener("click", () => send("stop-guide"));
+/* Watcher ticks from this (visible) popup keep guidance alive while
+   the main tab is hidden behind the user's app. */
+setInterval(() => send("tick"), 500);
 fp.speak.addEventListener("change", () => send("speak", { speak: fp.speak.checked }));
 if (fp.stuck) fp.stuck.addEventListener("click", () => send("stuck"));
 if (fp.recap) fp.recap.addEventListener("click", () => send("recap"));
@@ -174,10 +178,14 @@ function render(s) {
   fp.guideStatus.textContent = s.guideStatus || "";
   if (document.activeElement !== fp.goal && typeof s.goal === "string") fp.goal.value = s.goal;
   fp.guide.textContent = s.guiding ? "Stop guiding" : "Start guiding";
-  fp.share.disabled = !!s.sharing;
+  fp.share.disabled = false;
+  fp.share.textContent = s.sharing ? "Stop share" : "Share screen";
   fp.pause.disabled = !s.sharing;
   fp.pause.textContent = s.paused ? "Resume" : "Pause";
-  fp.stop.disabled = !s.sharing;
+  if (fp.next) { fp.next.disabled = !!s.nextDisabled; fp.next.textContent = s.nextLabel || "I did it — Next →"; }
+  if (fp.stopGuide) fp.stopGuide.disabled = !!s.stopGuideDisabled;
+  if (fp.watchDot) fp.watchDot.className = "watch-dot " + (s.watcherState || "idle") + (s.watchPulse ? " pulse" : "");
+  if (fp.watchText) fp.watchText.textContent = s.watcherText || "";
   if (document.activeElement !== fp.speak) fp.speak.checked = !!s.speak;
   if (fp.errorChip) { fp.errorChip.hidden = !s.errorChip; fp.errorChip.textContent = s.errorChip || ""; }
   if (fp.offTrackChip) { fp.offTrackChip.hidden = !s.offTrackChip; fp.offTrackChip.textContent = s.offTrackChip || ""; }

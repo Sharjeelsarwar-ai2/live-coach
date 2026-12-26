@@ -53,10 +53,25 @@ box, the target chip still names the button.
 
 Honest web limits (also stated in the UI): a browser cannot detect clicks
 outside the page or draw on the real desktop, so auto-guidance is driven by
-**screen-change detection** (downscaled pixel diff + ~1s settle debounce +
-4s cooldown + max-steps cap) and the highlight appears over the preview.
+**screen-change detection** (multi-region pixel diff + ~0.8s settle debounce +
+2.5s cooldown + max-steps cap) and the highlight appears over the preview.
 The Windows desktop app (`../app/`) adds real click detection and an
 on-screen overlay.
+
+**v6 workflow fix (27 Dec 2026):** guidance no longer stalls after
+step 1. Multi-region change detection (96x54 thumb, hot-cell diff,
+coach-mask cells and clock corner excluded) catches small clicks like
+toggles/dropdowns; watcher ticks come from a Web Worker + the PiP
+window + the popup so Chrome tab-throttling can't freeze it while you
+work in another app; changes during a brain call re-arm the next
+look; a visible watcher status ("Watching your screen change…") with
+a pulsing dot, a 25s "Still on step N?" nudge, an always-visible
+**I did it — Next** button (becomes **Retry** after an error — errors
+keep guidance alive), one auto-recheck after a `wait`, a 30s fetch
+timeout and a busy watchdog. The floating panel is redesigned into
+clean sections (screen / step card / goal / controls / footer) with
+no text overlap at 360-480px. Full simulated workflow test:
+`node ../tests/workflow-v6.mjs` (25 checks).
 
 **v5 top-5 (27 Dec 2026):**
 

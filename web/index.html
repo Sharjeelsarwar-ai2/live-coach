@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>[hidden]{display:none!important}template{display:none!important}</style>
-<link rel="stylesheet" href="styles.css?v=20261227a">
+<link rel="stylesheet" href="styles.css?v=20261227b">
 </head>
 <body>
 <header class="topbar">
@@ -152,8 +152,13 @@
           </div>
           <p id="guideStatus" class="guide-status" role="status">Open the floating coach, type your goal there, then Start guiding. Sharing begins automatically.</p>
           <div id="stepDots" class="step-dots" aria-hidden="true"></div>
+          <div class="fp-watcher main-watcher" role="status">
+            <span class="watch-dot idle" id="watchDot" aria-hidden="true"></span>
+            <span class="fp-watch-text" id="watchText">Not guiding</span>
+          </div>
           <div class="guide-actions">
             <button id="micBtn" class="btn btn-emerald btn-sm mic-btn" type="button" aria-pressed="false">🎙 Talk</button>
+            <button id="nextBtn" class="btn btn-gold btn-sm" type="button" disabled>I did it — Next →</button>
             <button id="stuckBtn" class="btn btn-ghost btn-sm" type="button">I'm stuck</button>
             <button id="recapBtn" class="btn btn-ghost btn-sm" type="button">Recap</button>
           </div>
@@ -268,60 +273,82 @@
       <div class="fp-title"><strong>Live Coach</strong><span data-fp="brain">Demo mode</span></div>
       <span class="status-pill idle fp-pill" data-fp="pill" role="status"><span class="pill-dot"></span><span data-fp="status">Not sharing</span></span>
     </header>
-    <div class="fp-preview" data-fp="previewWrap" aria-label="Your shared screen, live">
-      <video data-fp="video" class="source-video" autoplay muted playsinline aria-hidden="true"></video>
-      <canvas data-fp="canvas" aria-label="Your shared screen, live"></canvas>
-      <img data-fp="frame" alt="" hidden>
-      <div class="fp-preview-empty" data-fp="previewEmpty">
-        <span class="empty-ring" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="2"/><path d="M9 21h6M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="11" r="2.6" fill="currentColor"/></svg></span>
-        <p><strong>Nothing shared yet</strong></p>
-        <p class="muted">Press <b>Share</b> below and pick a <b>Window</b> (cleanest) or your whole screen. Your screen and the gold highlight will show here.</p>
+
+    <section class="fp-section fp-screen" aria-label="Shared screen">
+      <div class="fp-preview" data-fp="previewWrap" aria-label="Your shared screen, live">
+        <video data-fp="video" class="source-video" autoplay muted playsinline aria-hidden="true"></video>
+        <canvas data-fp="canvas" aria-label="Your shared screen, live"></canvas>
+        <img data-fp="frame" alt="" hidden>
+        <div class="fp-preview-empty" data-fp="previewEmpty">
+          <span class="empty-ring" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none"><rect x="3" y="5" width="18" height="12" rx="2" stroke="currentColor" stroke-width="2"/><path d="M9 21h6M12 17v4" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="11" r="2.6" fill="currentColor"/></svg></span>
+          <p><strong>Nothing shared yet</strong></p>
+          <p class="muted">Press <b>Share screen</b> below and pick a <b>Window</b> (cleanest) or your whole screen. Your screen and the gold highlight will show here.</p>
+        </div>
+        <div class="highlight fp-highlight" data-fp="highlight" hidden><span class="highlight-label" data-fp="highlightLabel"></span></div>
       </div>
-      <div class="highlight fp-highlight" data-fp="highlight" hidden><span class="highlight-label" data-fp="highlightLabel"></span></div>
-    </div>
-    <div class="fp-meta">
-      <span class="step-badge" data-fp="step" hidden>Step 0</span>
-      <span class="fp-target" data-fp="target" hidden></span>
-      <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
-    </div>
-    <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
-    <div class="alert-chips" data-fp="alertChips" hidden>
-      <p class="alert-chip error" data-fp="errorChip" hidden></p>
-      <p class="alert-chip offtrack" data-fp="offTrackChip" hidden></p>
-    </div>
-    <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
-    <form data-fp="goalForm">
-      <label class="field-label" for="fpGoal">Your goal — say it once</label>
-      <input data-fp="goal" id="fpGoal" type="text" placeholder="Walk me through this…" autocomplete="off">
-      <button class="btn btn-gold btn-block" data-fp="guide" type="submit">Start guiding</button>
-    </form>
-    <form data-fp="askForm">
-      <label class="field-label" for="fpAsk">Ask manually, anytime</label>
-      <div class="ask-row">
-        <input data-fp="ask" id="fpAsk" type="text" placeholder="What should I click next?" autocomplete="off">
-        <button class="btn btn-emerald" type="submit">Ask</button>
+    </section>
+
+    <section class="fp-section fp-step-card" aria-label="Current step">
+      <div class="fp-meta">
+        <span class="step-badge" data-fp="step" hidden>Step 0</span>
+        <span class="fp-target" data-fp="target" hidden></span>
+        <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
       </div>
-    </form>
-    <div class="fp-actions">
-      <button class="btn btn-emerald btn-sm mic-btn" data-fp="mic" type="button" aria-pressed="false">🎙 Talk</button>
-      <button class="btn btn-ghost btn-sm" data-fp="stuck" type="button">I'm stuck</button>
-      <button class="btn btn-ghost btn-sm" data-fp="recap" type="button">Recap</button>
-    </div>
-    <p class="voice-transcript" data-fp="voiceTranscript" role="status"></p>
-    <p class="voice-note" data-fp="voiceNote">Voice uses your browser's speech recognition (Chrome/Edge) — the browser's speech service may process your audio to transcribe it. Only the transcript text is used here; audio is never sent to Gemini.</p>
-    <div class="fp-controls">
-      <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share</button>
-      <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
-      <button class="btn btn-danger btn-sm" data-fp="stop" type="button" disabled>Stop</button>
-      <label class="speak-toggle fp-speak">
-        <input type="checkbox" data-fp="speak" checked>
-        <span class="switch" aria-hidden="true"></span> Speak
-      </label>
-    </div>
-    <p class="fp-note">Your live screen and the gold highlight show at the top of this panel. Keep it wherever it's handy; it stays on top.</p>
+      <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
+      <div class="alert-chips" data-fp="alertChips" hidden>
+        <p class="alert-chip error" data-fp="errorChip" hidden></p>
+        <p class="alert-chip offtrack" data-fp="offTrackChip" hidden></p>
+      </div>
+      <div class="fp-watcher" role="status">
+        <span class="watch-dot idle" data-fp="watchDot" aria-hidden="true"></span>
+        <span class="fp-watch-text" data-fp="watchText">Not guiding</span>
+      </div>
+      <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
+    </section>
+
+    <section class="fp-section fp-goal-card" aria-label="Goal and ask">
+      <form data-fp="goalForm">
+        <label class="field-label" for="fpGoal">Your goal — say it once</label>
+        <input data-fp="goal" id="fpGoal" type="text" placeholder="Walk me through this…" autocomplete="off">
+        <button class="btn btn-gold btn-block" data-fp="guide" type="submit">Start guiding</button>
+      </form>
+      <form data-fp="askForm">
+        <label class="field-label" for="fpAsk">Ask manually, anytime</label>
+        <div class="ask-row">
+          <input data-fp="ask" id="fpAsk" type="text" placeholder="What should I click next?" autocomplete="off">
+          <button class="btn btn-emerald" type="submit">Ask</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="fp-section fp-controls-card" aria-label="Controls">
+      <div class="fp-primary">
+        <button class="btn btn-emerald mic-btn" data-fp="mic" type="button" aria-pressed="false">🎙 Talk</button>
+        <button class="btn btn-gold fp-next" data-fp="next" type="button" disabled>I did it — Next →</button>
+        <button class="btn btn-ghost" data-fp="stuck" type="button">I'm stuck</button>
+      </div>
+      <div class="fp-secondary">
+        <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
+        <button class="btn btn-danger btn-sm" data-fp="stopGuide" type="button" disabled>Stop guiding</button>
+        <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share screen</button>
+        <button class="btn btn-ghost btn-sm" data-fp="recap" type="button">Recap</button>
+      </div>
+      <div class="fp-speak-row">
+        <label class="speak-toggle fp-speak">
+          <input type="checkbox" data-fp="speak" checked>
+          <span class="switch" aria-hidden="true"></span> Speak steps aloud
+        </label>
+      </div>
+      <p class="voice-transcript" data-fp="voiceTranscript" role="status"></p>
+    </section>
+
+    <footer class="fp-footer">
+      <p class="voice-note" data-fp="voiceNote">Voice uses your browser's speech recognition (Chrome/Edge) — the browser's speech service may process your audio to transcribe it. Only the transcript text is used here; audio is never sent to Gemini.</p>
+      <p class="fp-note" data-fp="note">I watch your screen change after each step — a browser can't see clicks outside this page, so the screen itself is my signal. Tap <b>Next</b> anytime you've done a step.</p>
+    </footer>
   </div>
 </template>
 
-<script src="app.js?v=20261227a"></script>
+<script src="app.js?v=20261227b"></script>
 </body>
 </html>

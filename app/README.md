@@ -1,4 +1,4 @@
-# Live Coach v0.6 — voice-in, recap, stuck, error reader, go-back
+# Live Coach v0.7 — voice-in, recap, stuck, error reader, go-back, Next/nudge
 
 Separate from Octo (Sharjeel's direction, 22 Dec 2026). v0.3 REAL
 **worked perfectly on Sharjeel's PC 26 Dec 2026**. He then asked for a
@@ -7,6 +7,14 @@ should track the live movement on the screen, like it is guiding me
 through the whole process, as i click on one button, it could see and
 tell me next step, without needing me to enter prompt"*. v0.5 is
 exactly that.
+
+## What's new in v0.7 — never stalls silently (27 Dec 2026)
+
+Same fix as web v6, desktop side: an **I did it - Next** button forces
+the next-step look anytime (becomes **Retry** after a brain error —
+errors now keep guidance alive instead of stopping it), and a gentle
+**25-second nudge** ("Still on step N?") if nothing happens after a
+step. Selftest 49/49.
 
 ## What's new in v0.6 — top-5 features (27 Dec 2026)
 
@@ -161,7 +169,7 @@ one frame at Ask time goes to Google (and only with a key set).
 
 ## Install on Windows (E drive, C drive stays untouched)
 
-1. Unzip `live-coach-v0.6.zip` to e.g. `E:\LiveCoach` (fresh folder).
+1. Unzip `live-coach-v0.7.zip` to e.g. `E:\LiveCoach` (fresh folder).
    Coming from v0.3/v0.4: copy your existing `app\config.json` (your key)
    into the new `app` folder, or just paste the key in Settings again.
 2. Double-click `app\run.bat` — first run creates `app\.venv` and
@@ -182,7 +190,7 @@ one frame at Ask time goes to Google (and only with a key set).
 ```
 .venv\Scripts\python main.py --selftest
 ```
-Expect `48/48 checks passed` (v0.5's 38 plus 10 v0.6 checks:
+Expect `49/49 checks passed` (v0.5's 38 plus 10 v0.6 checks:
 voice command parser, MCI recorder with fakes + graceful no-mic,
 Gemini transcribe body/fake/no-key, recap masked thumbnail + escaped
 standalone HTML/text/clear, stuck crop geometry + highlight remap,

@@ -34,6 +34,8 @@ SETTLE_S = 1.0          # screen must be still this long before firing
 INITIAL_SETTLE_S = 0.4  # first step: just wait for a frame to exist
 COOLDOWN_S = 4.0        # minimum gap between auto calls (quota guard)
 WAIT_BACKOFF_S = 8.0    # after wait/suppressed repeat, wait this long
+NUDGE_S = 25.0          # no activity after a step -> gentle nudge
+ERROR_BACKOFF_S = 10.0  # brain error: keep watching, auto-retry pause
 DEFAULT_MAX_STEPS = 30  # auto calls per guiding session (configurable)
 CLICK_DEBOUNCE_S = 0.25
 VK_LBUTTON = 0x01
@@ -79,6 +81,9 @@ class AutoGuideEngine:
         self._changed_while_looking = False
         self.waits = 0
         self.suppressed = 0
+        self.last_instruction_at = None
+        self.nudged_step = 0
+        self.retry_available = False
 
     # -- lifecycle ------------------------------------------------------
     def start(self, goal, now=None):
@@ -93,6 +98,9 @@ class AutoGuideEngine:
         self.suppressed = 0
         self._near_repeat_used = False
         self._changed_while_looking = False
+        self.last_instruction_at = None
+        self.nudged_step = 0
+        self.retry_available = False
         self._last_call_at = None
         self._next_allowed = 0.0
         self._suspended_until = 0.0
@@ -130,6 +138,33 @@ class AutoGuideEngine:
         """Manual Ask pauses auto briefly so they never talk over."""
         now = time.time() if now is None else now
         self._suspended_until = max(self._suspended_until, now + seconds)
+
+    def force_next(self, now=None):
+        """Manual Next/Retry: arm an immediate look, bypassing settle,
+        cooldown, wait-backoff and suspension. False if not guiding."""
+        now = time.time() if now is None else now
+        if self.state != "watching":
+            return False
+        self._pending_reason = ("retry after error" if self.retry_available
+                                else "you tapped Next")
+        self.retry_available = False
+        self._armed_at = now
+        self._last_activity = now - self.settle_s
+        self._next_allowed = 0.0
+        self._suspended_until = 0.0
+        return True
+
+    def nudge_due(self, now=None):
+        """True once per step when 25s pass with no new instruction,
+        so the user is never left in silence (web v6 parity)."""
+        now = time.time() if now is None else now
+        return (self.state == "watching" and self.step > 0
+                and self.last_instruction_at is not None
+                and now - self.last_instruction_at >= NUDGE_S
+                and self.nudged_step != self.step)
+
+    def mark_nudged(self):
+        self.nudged_step = self.step
 
     # -- observations -----------------------------------------------------
     def observe(self, now=None, changed=False, clicked=False):
@@ -196,8 +231,14 @@ class AutoGuideEngine:
         self._next_allowed = max(self._next_allowed, now + self.cooldown_s)
 
         if result.get("error"):
-            self.state = "idle"
+            # Never silent death (shared web flaw, fixed v0.7): stay
+            # watching, back off auto-retry, Next becomes Retry.
+            self.state = "watching"
             self._pending_reason = None
+            self.retry_available = True
+            self._next_allowed = max(self._next_allowed,
+                                     now + ERROR_BACKOFF_S)
+            self._rearm_if_changed_while_looking(now)
             return {"kind": "error", "say": say}
         # v0.6: a clear on-screen error or a wrong-page (off_track)
         # is new information - it overrides wait/done and is never
@@ -211,6 +252,7 @@ class AutoGuideEngine:
                 self.history.append({"say": say,
                                      "expect": result.get("expect", "")})
                 self.last_instruction = say
+                self.last_instruction_at = now
             return {"kind": "done", "say": say, "step": self.step}
         if (result.get("wait") and not alert) or not say:
             self.waits += 1
@@ -241,6 +283,8 @@ class AutoGuideEngine:
         self.history.append({"say": say,
                              "expect": result.get("expect", "")})
         self.last_instruction = say
+        self.last_instruction_at = now
+        self.retry_available = False
         self.state = "watching"
         self._rearm_if_changed_while_looking(now)
         if self.calls >= self.max_steps:

@@ -3,6 +3,30 @@
 All notable changes to Live Coach, newest first. Full design history
 lives in [`PLAN.md`](PLAN.md).
 
+## v0.7 / Web v6 — Workflow fix + panel redesign (27 Dec 2026)
+
+- **No more stall after step 1** (Sharjeel: "it tells me step 1, then
+  it do not responds after i do step one"). Web root causes: change
+  threshold too high for small clicks, watcher timer throttled in the
+  hidden main tab, changes during a brain call dropped, and
+  wait/repeat/error stalling silently.
+- **Web watcher rebuilt:** 96x54 multi-region diff (mask + clock
+  corner excluded), ticks from a Web Worker + PiP window + popup,
+  change-while-looking re-arm, visible watcher status with pulsing
+  dot, 25s nudge, **I did it — Next / Retry** button, one auto-recheck
+  after `wait`, errors keep guidance alive, 30s fetch timeout, busy
+  watchdog. Honest copy: "I watch your screen change" (a browser
+  can't see clicks outside the page).
+- **Floating panel redesigned:** clean sections (screen preview /
+  step card / goal+Ask / controls grid / footer), no overlap at
+  360-480px, long steps scroll inside their card.
+- **Desktop v0.7:** Next/Retry button, 25s nudge, brain errors keep
+  guidance alive. Selftest 49/49.
+- **Tests:** `tests/workflow-v6.mjs` — full simulated session
+  (voice -> step 1 -> change -> step 2 -> stuck -> error ->
+  off-track -> done -> recap, plus nudge/Next/retry/wait-recheck),
+  25/25. Panel screenshots at 360/420/480, main at 1280/800/420.
+
 ## v0.6 / Web v5 — Top 5 features (27 Dec 2026)
 
 - **Voice-in:** hold-to-talk on both platforms. Desktop records via

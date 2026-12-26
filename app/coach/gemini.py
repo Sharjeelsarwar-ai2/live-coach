@@ -54,9 +54,27 @@ frame (x,y = top-left corner, w,h = size) and a short label. If there \
 is no single element to point at, highlight=null. Never highlight \
 something you are not sure is there.
 
+- expect: one short phrase describing what the screen should look \
+like AFTER he does this step (used next time to check he landed in \
+the right place). Empty only when done=true.
+- error: ONLY if the frame clearly shows an error UI - an error \
+dialog, a red failure banner, "failed / could not / access denied" \
+message from the app itself. Normal warnings, form hints, red \
+text in content, or a page merely mentioning errors are NOT errors: \
+then error=null. When detected: summary = the error in plain words, \
+fix = the single concrete action that fixes it.
+- off_track: ONLY if the screen clearly shows he opened the wrong \
+page/app for his question. Then opened = what he actually opened, \
+go_back=true, and reply starts "That opened <opened> - go back, \
+then ..." and highlight the visible back/close button if there is \
+one. Otherwise off_track=null. When unsure, null - never accuse.
+
 Reply with ONLY a JSON object, no markdown fences:
 {"reply": "<what to say>", "highlight": {"x":0,"y":0,"w":0,"h":0,\
-"label":"<short>"} or null, "done": false}"""
+"label":"<short>"} or null, "done": false, "expect": "<next screen>", \
+"error": {"detected": true, "summary": "<plain>", "fix": "<action>"} \
+or null, "off_track": {"detected": true, "opened": "<what opened>", \
+"go_back": true} or null}"""
 
 
 AUTO_SYSTEM_PROMPT = """You are Mica, Sharjeel's friend and live screen \
@@ -87,10 +105,62 @@ back, no blame.
 Never highlight something you are not sure is there. On wait/done, \
 highlight=null.
 
+- expect: one short phrase describing what the screen should look \
+like AFTER he does this step. The steps list shows each previous \
+step's expect - compare this frame against the LAST expect first.
+- error: ONLY if the frame clearly shows an error UI - an error \
+dialog, a red failure banner, "failed / could not / access denied" \
+from the app itself. Normal warnings, form hints, or content merely \
+mentioning errors are NOT errors: then error=null. When detected, \
+error overrides wait/done: reply names the problem and the fix, \
+summary = plain words, fix = the single concrete action.
+- off_track: if this frame does NOT match the last step's expect \
+and clearly shows a wrong page/app was opened: off_track detected, \
+opened = what he actually opened, go_back=true, reply starts "That \
+opened <opened> - go back, then ..." and highlight the visible \
+back/close button if there is one. If it might still be loading or \
+you are unsure, wait instead - never accuse on a guess.
+
 Reply with ONLY a JSON object, no markdown fences:
 {"reply": "<next step or confirmation or empty>", "highlight": \
 {"x":0,"y":0,"w":0,"h":0,"label":"<short>"} or null, \
-"done": false, "wait": false}"""
+"done": false, "wait": false, "expect": "<next screen>", \
+"error": {"detected": true, "summary": "<plain>", "fix": "<action>"} \
+or null, "off_track": {"detected": true, "opened": "<what opened>", \
+"go_back": true} or null}"""
+
+
+STUCK_SYSTEM_PROMPT = """You are Mica, Sharjeel's friend and live screen \
+coach. He pressed I'M STUCK. You see a ZOOMED CROP of part of his \
+screen (around the last thing you pointed at), his goal, the steps \
+already given, and the last instruction he could not do.
+
+Give a SIMPLER, SMALLER alternative step: break the last instruction \
+into its tiniest first piece, or a different easier route to the same \
+place. NEVER repeat the last instruction verbatim or near-verbatim. \
+Name exact visible labels in the crop; never invent UI. If the crop \
+does not show what he needs, say so plainly and tell him the one \
+thing to open or scroll to. 1-3 short warm sentences, no blame.
+- Highlight coordinates are relative to THIS CROP image (0-1000), \
+not the whole screen. Or null.
+- expect: what the screen should look like after this smaller step.
+- error / off_track: same strict rules as always - only a clearly \
+visible error UI, or a clearly wrong page, else null. Off-track \
+reply starts "That opened <opened> - go back, then ...".
+
+Reply with ONLY a JSON object, no markdown fences:
+{"reply": "<smaller step>", "highlight": {"x":0,"y":0,"w":0,"h":0,\
+"label":"<short>"} or null, "done": false, "wait": false, \
+"expect": "<next screen>", "error": {"detected": true, \
+"summary": "<plain>", "fix": "<action>"} or null, \
+"off_track": {"detected": true, "opened": "<what opened>", \
+"go_back": true} or null}"""
+
+TRANSCRIBE_PROMPT = (
+    "Transcribe this short voice command exactly as spoken, in the "
+    "language spoken. Reply with ONLY the transcript text - no "
+    "quotes, no explanation. If there is no speech, reply with "
+    "exactly: (no speech)")
 
 
 # -- config (local only, never packaged) -------------------------------
@@ -148,9 +218,36 @@ def _clamp_highlight(h):
     return {"x": x, "y": y, "w": w, "h": hh, "label": label}
 
 
+def _clean_screen_error(v):
+    """Model "error" field -> {detected,summary,fix} or None.
+
+    Strict: only a detected error with a real summary survives, so
+    a vague/empty field can never raise a false alarm chip."""
+    if not isinstance(v, dict) or not v.get("detected"):
+        return None
+    summary = str(v.get("summary", "")).strip()[:200]
+    fix = str(v.get("fix", "")).strip()[:300]
+    if not summary:
+        return None
+    return {"detected": True, "summary": summary, "fix": fix}
+
+
+def _clean_off_track(v):
+    if not isinstance(v, dict) or not v.get("detected"):
+        return None
+    opened = str(v.get("opened", "")).strip()[:120]
+    if not opened:
+        return None
+    return {"detected": True, "opened": opened,
+            "go_back": bool(v.get("go_back", True))}
+
+
 def parse_reply_full(text):
-    """Model text -> dict {reply, highlight, done, wait}. Defensive:
-    malformed JSON falls back to plain text, never crashes."""
+    """Model text -> dict {reply, highlight, done, wait, expect,
+    screen_error, off_track}. Defensive: malformed JSON falls back
+    to plain text, never crashes. A detected error/off_track
+    overrides wait/done and synthesises a reply if the model left
+    it empty, so the fix/go-back is always spoken."""
     raw = (text or "").strip()
     candidate = raw
     if candidate.startswith("```"):
@@ -164,16 +261,31 @@ def parse_reply_full(text):
             obj = json.loads(candidate[start:end + 1])
             if isinstance(obj, dict):
                 wait = bool(obj.get("wait", False))
+                done = bool(obj.get("done", False))
                 reply = str(obj.get("reply", "")).strip()
+                screen_error = _clean_screen_error(obj.get("error"))
+                off_track = _clean_off_track(obj.get("off_track"))
+                expect = str(obj.get("expect", "")).strip()[:200]
+                if screen_error or off_track:
+                    wait = done = False
+                    if not reply and screen_error:
+                        reply = (f"I see an error: {screen_error['summary']}. "
+                                 f"{screen_error['fix']}").strip()
+                    if not reply and off_track:
+                        reply = (f"That opened {off_track['opened']} - "
+                                 "go back, then we will take the right "
+                                 "route together.")
                 if reply or wait:
                     return {"reply": reply,
                             "highlight": _clamp_highlight(obj.get("highlight")),
-                            "done": bool(obj.get("done", False)),
-                            "wait": wait}
+                            "done": done, "wait": wait, "expect": expect,
+                            "screen_error": screen_error,
+                            "off_track": off_track}
         except (ValueError, TypeError):
             pass
     return {"reply": raw or "I could not read that screen. Ask me again.",
-            "highlight": None, "done": False, "wait": False}
+            "highlight": None, "done": False, "wait": False,
+            "expect": "", "screen_error": None, "off_track": None}
 
 
 def parse_reply(text):
@@ -285,16 +397,31 @@ class GeminiBrain(CoachBrain):
             return {**protocol.instruction_payload(
                 "Something went wrong talking to Gemini. Press Ask again."),
                 "error": True}
-        reply, highlight, done = parse_reply(self._extract_text(data))
+        r = parse_reply_full(self._extract_text(data))
         self.history.append({"role": "user", "text": question})
-        self.history.append({"role": "model", "text": reply})
+        self.history.append({"role": "model", "text": r["reply"]})
         self.history = self.history[-HISTORY_TURNS:]
         return protocol.instruction_payload(
-            reply, highlight=highlight,
-            expect="" if done else "next screen", done=done)
+            r["reply"], highlight=r["highlight"],
+            expect="" if r["done"] else (r["expect"] or "next screen"),
+            done=r["done"], screen_error=r["screen_error"],
+            off_track=r["off_track"])
+
+    @staticmethod
+    def _format_history(history):
+        lines = []
+        for i, t in enumerate(history or []):
+            if isinstance(t, dict):
+                line = f"{i + 1}. {t.get('say', '')}"
+                if t.get("expect"):
+                    line += f"  (expected next: {t['expect']})"
+            else:
+                line = f"{i + 1}. {t}"
+            lines.append(line)
+        return "\n".join(lines)
 
     def build_guide_body(self, goal, history, frame, reason=""):
-        steps = "\n".join(f"{i + 1}. {t}" for i, t in enumerate(history))
+        steps = self._format_history(history)
         text = (f"GOAL: {goal}\n"
                 f"STEPS YOU ALREADY GAVE:\n{steps or '(none yet - this is step 1)'}\n"
                 f"TRIGGER: {reason or 'screen change'}\n"
@@ -342,8 +469,108 @@ class GeminiBrain(CoachBrain):
         r = parse_reply_full(self._extract_text(data))
         return protocol.instruction_payload(
             r["reply"], highlight=r["highlight"],
-            expect="" if r["done"] else "next screen",
-            done=r["done"], wait=r["wait"])
+            expect="" if r["done"] else (r["expect"] or "next screen"),
+            done=r["done"], wait=r["wait"],
+            screen_error=r["screen_error"], off_track=r["off_track"])
+
+    def build_stuck_body(self, goal, history, frame,
+                         last_instruction="", crop_note=""):
+        steps = self._format_history(history)
+        text = (f"GOAL: {goal}\n"
+                f"STEPS YOU ALREADY GAVE:\n{steps or '(none yet)'}\n"
+                f"LAST INSTRUCTION HE IS STUCK ON: "
+                f"{last_instruction or '(none)'}\n"
+                f"{crop_note or 'This image is a zoomed crop of his screen.'}\n"
+                "He pressed I'M STUCK. Give a simpler, smaller "
+                "alternative step - never repeat the last instruction.")
+        parts = []
+        if frame is not None:
+            parts.append({"inline_data": {
+                "mime_type": "image/jpeg",
+                "data": base64.b64encode(frame.jpeg).decode("ascii")}})
+        parts.append({"text": text})
+        return {
+            "systemInstruction": {"parts": [{"text": STUCK_SYSTEM_PROMPT}]},
+            "contents": [{"role": "user", "parts": parts}],
+            "generationConfig": {"temperature": 0.2, "maxOutputTokens": 500,
+                                 "responseMimeType": "application/json"},
+        }
+
+    def stuck(self, goal, history, frame, last_instruction="",
+              crop_note=""):
+        """One I'M STUCK look at a zoomed crop. Highlight in the
+        result is crop-relative; the caller remaps it. Never raises."""
+        if not self.api_key:
+            return {**protocol.instruction_payload(
+                "No Gemini key yet. Open Settings and add your free "
+                "key from aistudio.google.com/apikey - then I'm stuck "
+                "can really look at the zoomed area."), "error": True}
+        try:
+            data = self._post(self.build_stuck_body(
+                goal, history, frame, last_instruction, crop_note))
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                body = ""
+            return {**protocol.instruction_payload(
+                error_message(e.code, body)), "error": True}
+        except (urllib.error.URLError, socket.timeout, TimeoutError,
+                ConnectionError, OSError):
+            return {**protocol.instruction_payload(error_message(None)),
+                    "error": True}
+        except Exception:
+            return {**protocol.instruction_payload(
+                "Something went wrong talking to Gemini. Press "
+                "I'm stuck again."), "error": True}
+        r = parse_reply_full(self._extract_text(data))
+        return protocol.instruction_payload(
+            r["reply"], highlight=r["highlight"],
+            expect="" if r["done"] else (r["expect"] or "next screen"),
+            done=r["done"], screen_error=r["screen_error"],
+            off_track=r["off_track"])
+
+    # -- voice in: transcription with his existing key -----------------
+    def build_transcribe_body(self, wav_bytes):
+        return {
+            "contents": [{"role": "user", "parts": [
+                {"inline_data": {
+                    "mime_type": "audio/wav",
+                    "data": base64.b64encode(wav_bytes).decode("ascii")}},
+                {"text": TRANSCRIBE_PROMPT}]}],
+            "generationConfig": {"temperature": 0.0,
+                                 "maxOutputTokens": 200},
+        }
+
+    def transcribe(self, wav_bytes):
+        """WAV bytes -> (ok, transcript_or_plain_message).
+
+        Audio goes only to Google, with his key, only for this call.
+        Never raises, never logs the key or the audio."""
+        if not self.api_key:
+            return False, ("Voice needs your Gemini key: the audio is "
+                           "transcribed by Google with your key. Add "
+                           "the free key in Settings, or type instead.")
+        if not wav_bytes:
+            return False, "That recording was empty - hold and speak, then release."
+        try:
+            data = self._post(self.build_transcribe_body(wav_bytes))
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                body = ""
+            return False, error_message(e.code, body)
+        except (urllib.error.URLError, socket.timeout, TimeoutError,
+                ConnectionError, OSError):
+            return False, error_message(None)
+        except Exception:
+            return False, "Something went wrong transcribing. Try again or type."
+        text = self._extract_text(data).strip().strip('"').strip()
+        if not text or text.lower() == "(no speech)":
+            return False, ("I could not hear any speech in that. Hold "
+                           "the button, speak close to the mic, release.")
+        return True, text
 
     def test_key(self):
         """Tiny request for Settings > Test key. Returns (ok, message)."""

@@ -7,8 +7,13 @@ Up (app -> Mica):
   question  payload: {text}
   event     payload: {name: started|paused|resumed|stopped}
 Down (Mica -> app):
-  instruction payload: {say, highlight: {x,y,w,h,label}|null, expect, done}
+  instruction payload: {say, highlight: {x,y,w,h,label}|null, expect, done,
+              wait, screen_error: {detected,summary,fix}|null,
+              off_track: {detected,opened,go_back}|null}
               highlight coords normalized 0-1000 relative to the frame.
+              v0.6: the model JSON calls it "error"; internally it is
+              screen_error so it can never be confused with a fatal
+              brain/transport error (payload["error"] = True).
   command     payload: {name: pause|request_frame|end}
 """
 import base64, json, time
@@ -36,6 +41,8 @@ def frame_message(session_id, jpeg_bytes, width, height, monitor=0):
 def question_message(session_id, text):
     return encode("question", session_id, {"text": text})
 
-def instruction_payload(say, highlight=None, expect="", done=False, wait=False):
+def instruction_payload(say, highlight=None, expect="", done=False, wait=False,
+                        screen_error=None, off_track=None):
     return {"say": say, "highlight": highlight, "expect": expect,
-            "done": done, "wait": wait}
+            "done": done, "wait": wait,
+            "screen_error": screen_error, "off_track": off_track}

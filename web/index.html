@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@1,9..144,600&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>[hidden]{display:none!important}template{display:none!important}</style>
-<link rel="stylesheet" href="styles.css?v=20261226d">
+<link rel="stylesheet" href="styles.css?v=20261227a">
 </head>
 <body>
 <header class="topbar">
@@ -31,7 +31,7 @@
     <div class="hero-copy">
       <p class="eyebrow reveal"><span class="live-dot" aria-hidden="true"></span> Screen-aware guidance · by Sharjeel</p>
       <h1 class="reveal d1">Mica sees<br>your screen.<br><em>Guides you</em><br>step by step.</h1>
-      <p class="lede reveal d2">Stuck in settings you don't understand? Share your screen, type one goal, then just click. Live Coach watches the screen change, tells you the single next step, speaks it aloud, and draws a gold box around the exact button.</p>
+      <p class="lede reveal d2">Stuck in settings you don't understand? Share your screen, say or type one goal, then just click. Live Coach watches the screen change, tells you the single next step, speaks it aloud, and draws a gold box around the exact button.</p>
       <div class="hero-ctas reveal d3">
         <a class="btn btn-gold btn-lg" href="#coach">Open the coach
           <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -76,8 +76,8 @@
     </article>
     <article class="card reveal d2">
       <span class="card-icon"><svg viewBox="0 0 24 24" fill="none"><path d="M4 10v4h3.5L13 18.5v-13L7.5 10H4Z" fill="currentColor"/><path d="M16 9.5a4 4 0 0 1 0 5M18.5 7a7.5 7.5 0 0 1 0 10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></span>
-      <h2>Spoken steps</h2>
-      <p>Steps are read aloud with your browser's voice, so your eyes stay on the app you're setting up — not on this page.</p>
+      <h2>Talk &amp; listen</h2>
+      <p>Say “walk me through this” with the mic button, and steps are read aloud with your browser's voice — eyes stay on the app you're setting up, not on this page.</p>
     </article>
     <article class="card reveal d3">
       <span class="card-icon gold"><svg viewBox="0 0 24 24" fill="none"><path d="M12 3.5 5 6v5c0 4.6 3 7.7 7 9.5 4-1.8 7-4.9 7-9.5V6l-7-2.5Z" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="m9 11.8 2.2 2.2L15.5 9.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -152,6 +152,13 @@
           </div>
           <p id="guideStatus" class="guide-status" role="status">Open the floating coach, type your goal there, then Start guiding. Sharing begins automatically.</p>
           <div id="stepDots" class="step-dots" aria-hidden="true"></div>
+          <div class="guide-actions">
+            <button id="micBtn" class="btn btn-emerald btn-sm mic-btn" type="button" aria-pressed="false">🎙 Talk</button>
+            <button id="stuckBtn" class="btn btn-ghost btn-sm" type="button">I'm stuck</button>
+            <button id="recapBtn" class="btn btn-ghost btn-sm" type="button">Recap</button>
+          </div>
+          <p id="voiceTranscript" class="voice-transcript" role="status"></p>
+          <p id="voiceNote" class="voice-note">Voice uses your browser's speech recognition (Chrome/Edge) — the browser's speech service may process your audio to transcribe it. Only the transcript text is used here; audio is never sent to Gemini. The mic is a control, not a second prompt panel: what you say routes to the same goal as the floating coach.</p>
         </div>
 
         <div class="coach-card" aria-live="polite">
@@ -160,6 +167,10 @@
             <strong>Mica</strong>
             <p id="coachReply">Hi, I'm Mica. Share your screen and tell me what you're trying to do — I'll take it one step at a time.</p>
           </div>
+        </div>
+        <div id="alertChips" class="alert-chips" hidden>
+          <p id="errorChip" class="alert-chip error" hidden></p>
+          <p id="offTrackChip" class="alert-chip offtrack" hidden></p>
         </div>
 
         <!-- Backup prompt: NOT in the page flow. It lives in a template
@@ -204,6 +215,23 @@
         <p id="activityLog" class="activity-log" role="status"></p>
       </div>
     </div>
+
+    <section class="recap" id="recapSection" aria-label="Session recap">
+      <div class="recap-head">
+        <div>
+          <h3>Session recap</h3>
+          <p id="recapMeta" class="recap-meta">Every step Mica gives is recorded here as a checklist with a small masked thumbnail — kept only in this page's memory until you export or clear it.</p>
+        </div>
+        <div class="recap-actions">
+          <button id="downloadRecapBtn" class="btn btn-gold btn-sm" type="button" disabled>Download HTML</button>
+          <button id="copyRecapBtn" class="btn btn-ghost btn-sm" type="button" disabled>Copy as text</button>
+          <button id="clearRecapBtn" class="btn btn-danger btn-sm" type="button" disabled>Clear session</button>
+        </div>
+      </div>
+      <p id="recapEmpty" class="recap-empty">No steps yet — start guiding or Ask, and the checklist will build itself here.</p>
+      <ol id="recapList" class="recap-list"></ol>
+      <p id="recapStatus" class="recap-status" role="status"></p>
+    </section>
   </section>
 
   <!-- ============ PRIVACY ============ -->
@@ -216,10 +244,11 @@
     <ul class="privacy-list">
       <li class="reveal"><strong>Explicit start, every time.</strong> Nothing is captured until you press Share or Start guiding and pick what to share in the browser's own picker.</li>
       <li class="reveal d1"><strong>Single frames, never video.</strong> A frame is sent only when you press Ask, or while guiding when a screen change has settled. The live preview never leaves your device.</li>
-      <li class="reveal d2"><strong>Nothing stored.</strong> No server, no account, no recordings. Frames exist in memory for one request, then they're gone.</li>
+      <li class="reveal d2"><strong>Nothing stored on a server.</strong> No server, no account. Frames exist in memory for one request. The session recap (step text + small masked thumbnails) lives only in this page's memory until you download/copy it or clear the session — closing the tab discards it.</li>
       <li class="reveal d3"><strong>Key stays local.</strong> Your Gemini key lives in this browser's localStorage and goes only to Google. Remove it anytime in Settings.</li>
       <li class="reveal"><strong>Pause or stop instantly.</strong> Pause freezes guidance; Stop ends the share and clears the stream immediately.</li>
       <li class="reveal d2"><strong>Floating panel, same rules.</strong> The always-on-top coach panel is the one prompt panel and a remote control for this page — it holds no key and sends nothing to any server. Its live preview is your stream on this device (the popup fallback gets small frame snapshots from this page, still only on this device). In an entire-screen share the coach masks its own panel in the preview and in guidance frames to stop mirror loops, and the coach is instructed to ignore the masked box.</li>
+      <li class="reveal"><strong>Voice stays text here.</strong> The mic uses your browser's speech recognition (Chrome/Edge); the browser's speech service may process the audio to transcribe it — that's the browser vendor, not Live Coach. Only the transcript text reaches this page, and audio is never sent to Gemini.</li>
       <li class="reveal d1"><strong>Keep secrets off-screen.</strong> Don't share passwords or banking while asking — and note Google may use free-tier content to improve its products.</li>
     </ul>
   </section>
@@ -256,6 +285,10 @@
       <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
     </div>
     <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
+    <div class="alert-chips" data-fp="alertChips" hidden>
+      <p class="alert-chip error" data-fp="errorChip" hidden></p>
+      <p class="alert-chip offtrack" data-fp="offTrackChip" hidden></p>
+    </div>
     <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
     <form data-fp="goalForm">
       <label class="field-label" for="fpGoal">Your goal — say it once</label>
@@ -269,6 +302,13 @@
         <button class="btn btn-emerald" type="submit">Ask</button>
       </div>
     </form>
+    <div class="fp-actions">
+      <button class="btn btn-emerald btn-sm mic-btn" data-fp="mic" type="button" aria-pressed="false">🎙 Talk</button>
+      <button class="btn btn-ghost btn-sm" data-fp="stuck" type="button">I'm stuck</button>
+      <button class="btn btn-ghost btn-sm" data-fp="recap" type="button">Recap</button>
+    </div>
+    <p class="voice-transcript" data-fp="voiceTranscript" role="status"></p>
+    <p class="voice-note" data-fp="voiceNote">Voice uses your browser's speech recognition (Chrome/Edge) — the browser's speech service may process your audio to transcribe it. Only the transcript text is used here; audio is never sent to Gemini.</p>
     <div class="fp-controls">
       <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share</button>
       <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
@@ -282,6 +322,6 @@
   </div>
 </template>
 
-<script src="app.js?v=20261226d"></script>
+<script src="app.js?v=20261227a"></script>
 </body>
 </html>

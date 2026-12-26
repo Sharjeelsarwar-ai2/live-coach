@@ -12,6 +12,10 @@ from . import protocol
 from .preview import PreviewModel, PLACEHOLDER
 from .live import FpsAdapter, FpsMeter, LatestFrameHolder, TARGET_FPS
 from . import windowfx
+from .voicein import (MicRecorder, VoiceInError, parse_voice_command,
+                      mci_commands, wav_looks_valid)
+from .recap import RecapSession, make_thumbnail
+from .crop import crop_box_norm, make_crop, remap_highlight
 from .windowfx import (exclude_from_capture, exclude_tk_window,
                        default_geometry, next_log_visible, SHORTCUTS,
                        SHORTCUT_HELP, COLORS, SPACING, TYPE_SCALE,
@@ -378,7 +382,7 @@ def run():
         big = default_geometry(1920, 1080)
         small = default_geometry(800, 700)
         huge = default_geometry(5120, 2880)
-        ok = (big == (760, 980) and huge == (760, 980)
+        ok = (big == (760, 1015) and huge == (760, 1040)
               and small[0] <= 800 and small[1] <= 700
               and small[0] >= MIN_W and small[1] >= MIN_H
               and SPACING == (4, 8, 16, 24, 32)
@@ -558,14 +562,21 @@ def run():
         text = body["contents"][0]["parts"][-1]["text"]
         mock = MockBrain()
         f = process_image(synthetic())
-        steps = [mock.guide("g", [], f), mock.guide("g", ["a"], f),
-                 mock.guide("g", ["a", "b", "c"], f),
-                 mock.guide("g", [], None)]
+        hist = []
+        steps = []
+        for _ in range(5):
+            r_ = mock.guide("g", hist, f)
+            steps.append(r_)
+            hist.append({"say": r_["say"], "expect": r_["expect"]})
+        steps.append(mock.guide("g", [], None))
         ok = (r["wait"] and not r["done"] and r2["done"] and not r2["wait"]
               and "GOAL: create a repo" in text and "1. Click New." in text
               and "wait=true" in body["systemInstruction"]["parts"][0]["text"]
-              and "Step 1" in steps[0]["say"] and steps[2]["done"]
-              and steps[3]["wait"])
+              and "Step 1" in steps[0]["say"]
+              and steps[1]["off_track"]["go_back"]
+              and steps[2]["screen_error"]["detected"]
+              and steps[4]["done"] and steps[5]["wait"]
+              and all(st["expect"] for st in steps[:4]))
         return ok, "wait/done JSON, guide prompt carries goal+history, mock steps"
     check("guide brain parse/prompt/mock", t_guide_brain_parse_and_mock)
 
@@ -586,6 +597,235 @@ def run():
               and cfg2["max_auto_steps"] == 30)
         return ok, "thumb activity diff + max_auto_steps clamped/defaulted"
     check("thumb diff + auto-step config", t_thumb_diff_and_config_steps)
+
+    # ---- v0.6 top-5 features (headless) ----
+    def t_voice_parser():
+        cases = [
+            ("Walk me through installing Docker.", "guide", "installing Docker"),
+            ("guide me to create a new repo", "guide", "create a new repo"),
+            ("Guide me through these settings", "guide", "these settings"),
+            ("help me with the wifi settings", "guide", "the wifi settings"),
+            ("show me how to change my password", "guide", "change my password"),
+            ("installing Docker", "fill", "installing Docker"),
+            ("  ", "none", ""),
+        ]
+        got = [(parse_voice_command(t)["action"],
+                parse_voice_command(t)["goal"]) for t, _, _ in cases]
+        ok = got == [(a, g) for _, a, g in cases]
+        return ok, f"guide/fill/none parsing = {got[:3]}..."
+    check("voice command parser (guide vs fill)", t_voice_parser)
+
+    def t_voice_recorder():
+        # Off Windows: graceful plain error, never a crash.
+        rec = MicRecorder(platform="linux")
+        try:
+            rec.start(); off_ok = False
+        except VoiceInError as e:
+            off_ok = "Windows" in str(e) and not rec.available
+        # Fake MCI: exact command sequence, WAV bytes round-trip.
+        import tempfile, os as _os, struct
+        sent = []
+        wav = b"RIFF" + struct.pack("<I", 36) + b"WAVEfmt " + b"\x00" * 32
+        def fake_mci(cmd):
+            sent.append(cmd)
+            if cmd.startswith("save "):
+                path = cmd.split('"')[1]
+                with open(path, "wb") as fh:
+                    fh.write(wav)
+            return 0, ""
+        rec2 = MicRecorder(platform="win32", mci=fake_mci)
+        rec2.start()
+        data = rec2.stop()
+        cmds = mci_commands("C:/tmp/x.wav")
+        ok = (off_ok and data == wav and wav_looks_valid(data)
+              and not wav_looks_valid(b"nope")
+              and sent[0].startswith("open new type waveaudio")
+              and "samplespersec 16000" in sent[1]
+              and sent[2].startswith("record ")
+              and sent[3].startswith("stop ")
+              and sent[4].startswith("save ")
+              and sent[5].startswith("close ")
+              and cmds["set"].endswith("bitspersample 16"))
+        # MCI failure (no mic) -> plain VoiceInError mentioning mic.
+        rec3 = MicRecorder(platform="win32", mci=lambda c: (263, "no device"))
+        try:
+            rec3.start(); fail_ok = False
+        except VoiceInError as e:
+            fail_ok = "Microphone" in str(e)
+        return ok and fail_ok, "MCI sequence + fake WAV + graceful no-mic/non-Windows"
+    check("voice recorder (MCI fake, graceful errors)", t_voice_recorder)
+
+    def t_transcribe():
+        brain = GeminiBrain("TESTKEY-not-real", DEFAULT_MODEL)
+        body = brain.build_transcribe_body(b"RIFFfakewavbytes")
+        part = body["contents"][0]["parts"][0]["inline_data"]
+        ok = (part["mime_type"] == "audio/wav"
+              and base64.b64decode(part["data"]) == b"RIFFfakewavbytes"
+              and "Transcribe" in body["contents"][0]["parts"][1]["text"]
+              and "TESTKEY" not in json.dumps(body))
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return json.dumps({"candidates": [{"content": {"parts": [
+                    {"text": "guide me to install Docker"}]}}]}).encode()
+        ok2, text = GeminiBrain("TESTKEY-not-real",
+                                opener=lambda req, timeout=None: FakeResp()
+                                ).transcribe(b"RIFFx")
+        ok3, msg3 = GeminiBrain("").transcribe(b"RIFFx")
+        ok4, msg4 = brain.transcribe(b"")
+        ok = (ok and ok2 and text == "guide me to install Docker"
+              and not ok3 and "key" in msg3 and not ok4)
+        return ok, "audio/wav inline, fake transcript, no-key/empty plain"
+    check("gemini transcribe (voice-in brain)", t_transcribe)
+
+    def t_recap():
+        f = process_image(synthetic())
+        thumb = make_thumbnail(f.jpeg, {"x": 100, "y": 100, "w": 200,
+                                        "h": 100, "label": "Settings"})
+        timg = Image.open(__import__("io").BytesIO(thumb))
+        r = RecapSession()
+        r.set_goal("install <Docker> & go")
+        r.add("Click <b>Settings</b> & wait", label="Settings",
+              thumb=thumb, ts=1700000000)
+        r.add("That opened Photos - go back", kind="off-track",
+              ts=1700000060)
+        r.add("   ")  # empty ignored
+        text, page = r.to_text(), r.to_html()
+        ok = (len(r) == 2 and timg.width == 320 and thumb[:2] == b"\xff\xd8"
+              and len(thumb) < len(f.jpeg)
+              and "[ ] 1." in text and "target: Settings" in text
+              and "off-track" in text
+              and "&lt;b&gt;Settings&lt;/b&gt;" in page
+              and "<b>Settings</b>" not in page
+              and "install &lt;Docker&gt;" in page
+              and "data:image/jpeg;base64," in page
+              and "http://" not in page and "https://" not in page
+              and "checkbox" in page and "masked" in page)
+        r.clear()
+        ok = ok and len(r) == 0 and "no steps" in r.to_text()
+        return ok, "masked 320px thumb, escaped standalone HTML, text, clear"
+    check("recap session + HTML/text export", t_recap)
+
+    def t_crop_geometry():
+        centre = crop_box_norm(None)
+        hl = {"x": 900, "y": 900, "w": 80, "h": 60, "label": "Save"}
+        corner = crop_box_norm(hl)
+        inside = all(0 <= v <= 1000 for v in corner) and corner[2] <= 1000
+        f = process_image(synthetic())
+        crop_jpeg, cw, ch, box = make_crop(f.jpeg, hl)
+        remapped = remap_highlight(
+            {"x": 500, "y": 500, "w": 100, "h": 100, "label": "Save"}, box)
+        cx = remapped["x"] + remapped["w"] / 2
+        cy = remapped["y"] + remapped["h"] / 2
+        ok = (centre == (330.0, 330.0, 670.0, 670.0) and inside
+              and corner[2] - corner[0] >= 340  # min context kept
+              and crop_jpeg[:2] == b"\xff\xd8" and cw > 0 and ch > 0
+              and box[0] <= cx <= box[2] and box[1] <= cy <= box[3]
+              and remap_highlight(None, box) is None
+              and make_crop(b"not a jpeg") is None)
+        return ok, f"centre {centre}, corner clamped {corner}, remap in-box"
+    check("stuck crop geometry + highlight remap", t_crop_geometry)
+
+    def t_stuck_brain():
+        brain = GeminiBrain("TESTKEY-not-real", DEFAULT_MODEL)
+        body = brain.build_stuck_body(
+            "install Docker",
+            [{"say": "Click Settings.", "expect": "settings page open"}],
+            process_image(synthetic()), "Click Settings, top right.")
+        text = body["contents"][0]["parts"][-1]["text"]
+        prompt = body["systemInstruction"]["parts"][0]["text"]
+        mock = MockBrain().stuck("g", [], process_image(synthetic()),
+                                 "Click Settings, top right.")
+        ok = ("STUCK ON: Click Settings, top right." in text
+              and "expected next: settings page open" in text
+              and "ZOOMED CROP" in prompt
+              and "NEVER repeat the last instruction" in prompt
+              and "smaller step" in mock["say"]
+              and mock["highlight"]["label"] == "look here"
+              and bool(mock["expect"]))
+        return ok, "stuck prompt/body carries goal+expect+last step; mock smaller step"
+    check("I'm stuck brain (prompt + mock)", t_stuck_brain)
+
+    def t_schema_error_offtrack():
+        r = parse_reply_full(json.dumps({
+            "reply": "", "wait": True, "done": True, "expect": "saved",
+            "error": {"detected": True, "summary": "Install failed",
+                      "fix": "Click Retry."}}))
+        r2 = parse_reply_full(json.dumps({
+            "reply": "", "off_track": {"detected": True,
+                                       "opened": "Photos",
+                                       "go_back": True}}))
+        r3 = parse_reply_full(json.dumps({
+            "reply": "Click Save", "expect": "saved banner",
+            "error": {"detected": False, "summary": "x"},
+            "off_track": {"detected": True, "opened": ""}}))
+        r4 = parse_reply_full('{"reply":"x","error":{"detected":true}}')
+        ok = (r["screen_error"]["summary"] == "Install failed"
+              and not r["wait"] and not r["done"]  # error overrides
+              and "I see an error" in r["reply"] and "Retry" in r["reply"]
+              and r2["reply"].startswith("That opened Photos - go back")
+              and r2["off_track"]["go_back"]
+              and r3["screen_error"] is None and r3["off_track"] is None
+              and r3["expect"] == "saved banner"
+              and r4["screen_error"] is None)  # no summary = no false alarm
+        return ok, "error/off_track/expect parsed, strict, overrides wait/done"
+    check("schema error/off_track/expect parse", t_schema_error_offtrack)
+
+    def t_prompts_carry_schema():
+        brain = GeminiBrain("TESTKEY-not-real", DEFAULT_MODEL)
+        ask_p = brain.build_body("hi", None)["systemInstruction"]["parts"][0]["text"]
+        auto_p = brain.build_guide_body("g", [], None)["systemInstruction"]["parts"][0]["text"]
+        ok = all(k in ask_p and k in auto_p for k in
+                 ('"error"', '"off_track"', '"expect"', "That opened"))
+        ok = ok and "compare this frame against the LAST expect" in auto_p
+        ok = ok and "NOT errors" in ask_p and "NOT errors" in auto_p
+        return ok, "ask+auto prompts: error/off_track/expect, anti-false-positive"
+    check("prompts carry v0.6 schema", t_prompts_carry_schema)
+
+    def t_engine_expect_and_alerts():
+        e = _engine()
+        e.poll(now=100.5)
+        e.complete({"say": "Click Settings.", "expect": "settings open"},
+                   now=101.0)
+        hist_ok = (e.history == [{"say": "Click Settings.",
+                                  "expect": "settings open"}]
+                   and e.last_expect == "settings open")
+        # Error overrides wait + exact-repeat suppression.
+        e.observe(now=106.0, clicked=True)
+        e.poll(now=107.2)
+        a = e.complete({"say": "Click Settings.", "wait": True,
+                        "screen_error": {"detected": True,
+                                         "summary": "Failed",
+                                         "fix": "Retry"}},
+                       now=108.0)
+        # External (stuck) instruction joins history with its expect.
+        e.note_external_instruction("Smaller: click the gear.",
+                                    "settings open")
+        ok = (hist_ok and a["kind"] == "instruction" and e.step == 2
+              and e.last_instruction == "Smaller: click the gear."
+              and len(e.history) == 3)
+        return ok, "history carries expect; error beats wait/suppression"
+    check("engine expect history + alert bypass", t_engine_expect_and_alerts)
+
+    def t_main_wiring_v06():
+        app_dir = pathlib.Path(__file__).resolve().parent.parent
+        main_src = (app_dir / "main.py").read_text()
+        req = (app_dir / "requirements.txt").read_text().lower()
+        ok = all(k in main_src for k in (
+            "Hold to talk (F8)", "I'm stuck", "open_recap",
+            "KeyPress-F8", "Control-KeyPress-space",
+            "parse_voice_command", "make_crop", "remap_highlight",
+            "screen_error", "off_track", "asksaveasfilename",
+            "clipboard_append", "exclude_tk_window(win)",
+            "Live Coach v0.6"))
+        ok = ok and SHORTCUTS["<F8>"] == "voice_talk" \
+            and SHORTCUTS["<Control-space>"] == "voice_talk" \
+            and "mss" in req and "pillow" in req \
+            and len([l for l in req.splitlines() if l.strip()]) == 2
+        return ok, "voice/stuck/recap wired; requirements still 2 lines"
+    check("v0.6 main wiring + light deps", t_main_wiring_v06)
+
 
     print(f"\n{sum(results)}/{len(results)} checks passed")
     return 0 if all(results) else 1

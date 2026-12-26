@@ -1,8 +1,20 @@
-"""Live Coach v0.5 - beautiful panel + AUTO-GUIDANCE (hands-free).
+"""Live Coach v0.6 - voice-in, recap, stuck, error reader, go-back.
 
 Run GUI:      python main.py
 Selftest:     python main.py --selftest
 
+v0.6 (27 Dec 2026): top-5 features, desktop only. VOICE-IN: hold
+the talk button / F8 / Ctrl+Space - Windows built-in mic recording
+(winmm MCI, zero downloads), transcribed by Gemini audio with his
+existing key (audio goes only to Google, only while held);
+"guide me to X" fills the goal and starts guiding, a plain phrase
+just fills the goal. STEP RECAP: every step recorded locally with a
+masked (blurred) thumbnail; checklist window, standalone HTML
+export, copy-as-text, clear. I'M STUCK: zoomed crop around the last
+highlight -> simpler smaller step, never a verbatim repeat. ERROR
+READER + UNDO/GO-BACK: schema error{detected,summary,fix} /
+off_track{detected,opened,go_back} / expect per step; red/amber
+chip, fix spoken proactively, "That opened X - go back, then...".
 v0.5 (26 Dec 2026): Sharjeel asked for a more beautiful/professional
 panel and true hands-free guidance: "it should track the live
 movement on the screen, like it is guiding me through the whole
@@ -44,12 +56,12 @@ if "--selftest" in sys.argv:
     sys.exit(run())
 
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, filedialog
 
 from PIL import Image, ImageDraw, ImageFont, ImageTk
 
 from coach.capture import (ScreenGrabber, process_image, ChangeDetector,
-                           list_monitors, thumb_diff)
+                           list_monitors, thumb_diff, Frame)
 from coach.brain import MockBrain
 from coach.gemini import (GeminiBrain, DEFAULT_MODEL, load_config,
                           save_config, highlight_pixels)
@@ -57,6 +69,9 @@ from coach.voice import Speaker
 from coach.preview import PreviewModel, PLACEHOLDER
 from coach.live import TARGET_FPS, FpsAdapter, FpsMeter, LatestFrameHolder
 from coach.autoguide import AutoGuideEngine, ClickWatcher
+from coach.voicein import MicRecorder, VoiceInError, parse_voice_command, MAX_RECORD_S
+from coach.recap import RecapSession, make_thumbnail
+from coach.crop import make_crop, remap_highlight
 from coach.windowfx import (COLORS, MIN_W, MIN_H, SHORTCUTS, SHORTCUT_HELP,
                             default_geometry, exclude_tk_window,
                             next_log_visible)
@@ -124,10 +139,13 @@ class RoundedButton(tk.Canvas):
     the anti-default-tkinter look, zero extra deps."""
 
     def __init__(self, parent, text, command, bg=ACCENT, fg="white",
-                 hover=None, font_size=12, height=44, bold=True):
+                 hover=None, font_size=12, height=44, bold=True,
+                 press_command=None, release_command=None):
         super().__init__(parent, width=10, height=height, bg=BG,
                          highlightthickness=0, cursor="hand2")
         self._text, self._command = text, command
+        self._press_command = press_command
+        self._release_command = release_command
         self._bg, self._fg = bg, fg
         self._hover = hover or _lerp_color(bg, "#ffffff", 0.14)
         self._font = (FONT, font_size, "bold" if bold else "normal")
@@ -148,11 +166,15 @@ class RoundedButton(tk.Canvas):
         if self._enabled:
             self._pressed = on
             self._draw()
+            if on and self._press_command:
+                self._press_command()
 
     def _release(self, event):
         was = self._pressed
         self._pressed = False
         self._draw()
+        if was and self._enabled and self._release_command:
+            self._release_command()  # even if pointer slid off (voice)
         if (was and self._enabled and self._command
                 and 0 <= event.x <= self.winfo_width()
                 and 0 <= event.y <= self.winfo_height()):
@@ -269,7 +291,7 @@ class CaptureWorker(threading.Thread):
 class CoachPanel:
     def __init__(self, root):
         self.root = root
-        root.title("Live Coach v0.5")
+        root.title("Live Coach v0.6")
         w, h = default_geometry(root.winfo_screenwidth(),
                                 root.winfo_screenheight())
         root.geometry(f"{w}x{h}")
@@ -320,6 +342,16 @@ class CoachPanel:
         self._capture_excluded = None
         self._prev_thumb = None
         self._last_click_log = 0.0
+        # v0.6 state
+        self.recap = RecapSession()
+        self.recorder = MicRecorder()
+        self._recording = False
+        self._transcribing = False
+        self._record_started = 0.0
+        self._voice_source = None
+        self._stuck_busy = False
+        self._recap_win = None
+        self._recap_photos = []
 
         self._build_header(root)
         self._build_toolbar(root)
@@ -500,13 +532,44 @@ class CoachPanel:
         self.btn_guide.pack(side="left", padx=(8, 0))
         ToolTip(self.btn_guide, "Start/stop hands-free guidance (Ctrl+G). "
                                 "After this, no prompts - just click.")
+        actions = tk.Frame(body, bg=CARD)
+        actions.pack(fill="x", pady=(8, 0))
+        self.btn_voice = RoundedButton(
+            actions, "🎙  Hold to talk (F8)", None, bg=ACCENT,
+            height=42, press_command=lambda: self._voice_press("button"),
+            release_command=lambda: self._voice_release("button"))
+        self.btn_voice.pack(side="left", expand=True, fill="x", padx=(0, 8))
+        self.btn_stuck = RoundedButton(
+            actions, "I'm stuck", self.im_stuck, bg=CARD_RAISED, fg=FG,
+            height=42)
+        self.btn_stuck.configure(width=120)
+        self.btn_stuck.pack(side="left", padx=(0, 8))
+        self.btn_recap = RoundedButton(
+            actions, "Recap", self.open_recap, bg=CARD_RAISED, fg=FG,
+            height=42)
+        self.btn_recap.configure(width=110)
+        self.btn_recap.pack(side="left")
+        ToolTip(self.btn_voice, "Hold and speak, release to send. "
+                                "Or hold F8 / Ctrl+Space anywhere.")
+        ToolTip(self.btn_stuck, "Zoom in on the last highlight and "
+                                "get a simpler, smaller step")
+        ToolTip(self.btn_recap, "Step checklist with masked "
+                                "thumbnails; export HTML or copy text")
+        self.voice_status = tk.Label(
+            body, text="Voice: hold the button (or F8), say "
+                       "\u201cguide me to \u2026\u201d, release. Audio is "
+                       "transcribed by Google with your key - it goes "
+                       "nowhere else, and only while you hold.",
+            bg=CARD, fg=MUTED, font=(FONT, 9), anchor="w",
+            wraplength=640, justify="left")
+        self.voice_status.pack(fill="x", pady=(6, 0))
         bottom = tk.Frame(body, bg=CARD)
         bottom.pack(fill="x", pady=(8, 0))
         self.guide_status = tk.Label(
             bottom, text="Tell me your goal and press Start guiding. "
                          "I will watch your clicks and give each next step.",
             bg=CARD, fg=MUTED, font=(FONT, 10), anchor="w",
-            wraplength=470, justify="left")
+            wraplength=425, justify="left")
         self.guide_status.pack(side="left", expand=True, fill="x")
         self.dots = tk.Canvas(bottom, width=190, height=16, bg=CARD,
                               highlightthickness=0)
@@ -518,7 +581,7 @@ class CoachPanel:
         total = min(self.engine.max_steps, 30)
         step = self.engine.step
         for i in range(total):
-            x = 6 + i * 6.2
+            x = 4 + i * 6.0
             if i < step:
                 fill = GUIDE
             elif i == step and self.guiding:
@@ -585,6 +648,10 @@ class CoachPanel:
         self.coach_state = tk.Label(head, text="", bg=CARD,
                                     fg=COLORS["teal"], font=(FONT, 10))
         self.coach_state.pack(side="left", padx=(10, 0))
+        self.alert_chip = tk.Label(
+            body, text="", bg=COLORS["error_chip_bg"],
+            fg=COLORS["error_chip_fg"], font=(FONT, 11, "bold"),
+            anchor="w", wraplength=640, justify="left", padx=10, pady=7)
         self.reply = tk.Text(body, height=2, wrap="word", bg=CARD, fg=FG,
                              font=(FONT, 12), insertbackground=FG,
                              relief="flat", padx=2, pady=6,
@@ -643,6 +710,15 @@ class CoachPanel:
         for seq, name in SHORTCUTS.items():
             if name in actions:  # <Return> stays on the entries
                 self.root.bind_all(seq, lambda _e, a=actions[name]: a())
+        # Hold-to-talk keys: press starts, release sends (v0.6).
+        self.root.bind_all("<KeyPress-F8>",
+                           lambda _e: self._voice_key_press("f8"))
+        self.root.bind_all("<KeyRelease-F8>",
+                           lambda _e: self._voice_key_release("f8"))
+        self.root.bind_all("<Control-KeyPress-space>",
+                           lambda _e: self._voice_key_press("ctrl-space"))
+        self.root.bind_all("<KeyRelease-space>",
+                           lambda _e: self._voice_key_release("ctrl-space"))
 
     def _shortcut_pause(self):
         if self.state == "sharing":
@@ -1125,6 +1201,8 @@ class CoachPanel:
             self.start()
         self.engine.max_steps = self.config.get("max_auto_steps", 30)
         self.engine.start(goal)
+        self.recap.set_goal(goal)
+        self._clear_alert()
         self.guiding = True
         self._prev_thumb = None
         self.coach_state.configure(text="watching your screen…")
@@ -1214,13 +1292,13 @@ class CoachPanel:
                 result = {"say": f"Coach error: {e}. Auto-guidance stopped.",
                           "highlight": None, "done": False,
                           "wait": False, "error": True}
-            self.results.put(("guide", result))
+            self.results.put(("guide", (result, frame)))
 
         threading.Thread(target=work, daemon=True,
                          name="live-coach-guide").start()
         self._refresh_guide_ui()
 
-    def _on_guide_result(self, result):
+    def _on_guide_result(self, result, frame=None):
         self.progress.stop()
         self.progress.pack_forget()
         action = self.engine.complete(result)
@@ -1229,11 +1307,13 @@ class CoachPanel:
             say = action["say"]
             self._set_reply(say)
             self._apply_highlight(result)
+            spoken = self._apply_alerts(result, say)
+            self._record_recap(say, result, frame)
             self.coach_state.configure(
                 text=f"step {action['step']} - your turn, click when ready")
             self._log(f"auto step {action['step']}: {say[:100]}")
-            if self.speak_var.get() and say:
-                self.speaker.speak(say)
+            if self.speak_var.get() and spoken:
+                self.speaker.speak(spoken)
             if action.get("exhausted_after"):
                 self._log("Quota guard: max auto steps reached.")
                 self.stop_guiding("paused by quota guard")
@@ -1247,6 +1327,8 @@ class CoachPanel:
         elif kind == "done":
             say = action.get("say") or "Goal complete. Well done!"
             self._set_reply(say)
+            self._clear_alert()
+            self._record_recap(say, result, frame, kind="done")
             self._clear_highlight()
             self.coach_state.configure(text="goal complete ✓")
             self._log(f"auto-guidance done in {self.engine.step} steps "
@@ -1287,9 +1369,13 @@ class CoachPanel:
             while True:
                 kind, payload = self.results.get_nowait()
                 if kind == "ask":
-                    self._on_ask_result(payload)
+                    self._on_ask_result(*payload)
                 elif kind == "guide":
-                    self._on_guide_result(payload)
+                    self._on_guide_result(*payload)
+                elif kind == "stuck":
+                    self._on_stuck_result(*payload)
+                elif kind == "voice":
+                    self._on_voice_result(*payload)
                 elif kind == "settings_test":
                     ok, msg, status = payload
                     try:
@@ -1328,6 +1414,10 @@ class CoachPanel:
                               f"(preview {self.meter.fps():.1f} fps, "
                               f"capture rate {self.adapter.fps} fps)")
 
+        if (self._recording
+                and time.time() - self._record_started > MAX_RECORD_S):
+            self._log("Voice: 30s limit reached, sending what you said.")
+            self._voice_release(self._voice_source or "button")
         self._maybe_fire_guide()
 
         if self._highlight and time.time() > self._highlight_until:
@@ -1384,6 +1474,7 @@ class CoachPanel:
         self._refresh_buttons()
 
     def pause(self):
+        self._voice_cancel()
         self.stop_guiding("stopped - sharing paused")
         self.state = "paused"
         self._stop_worker()
@@ -1396,6 +1487,7 @@ class CoachPanel:
         self._refresh_buttons()
 
     def stop(self):
+        self._voice_cancel()
         self.stop_guiding("stopped - sharing stopped")
         self.state = "idle"
         self._stop_worker()
@@ -1427,6 +1519,7 @@ class CoachPanel:
             self.engine.suspend(12)  # auto pauses while you ask manually
             self._log("Manual ask - auto-guidance paused briefly.")
         self._asking = True
+        self._clear_alert()
         self.btn_ask.configure_button(enabled=False, text="Thinking…")
         self.progress.pack(fill="x", padx=16, pady=(4, 0))
         self.progress.start(12)
@@ -1442,12 +1535,12 @@ class CoachPanel:
             except Exception as e:
                 result = {"say": f"Coach error: {e}. Press Ask again.",
                           "highlight": None, "done": False, "error": True}
-            self.results.put(("ask", result))
+            self.results.put(("ask", (result, frame)))
 
         threading.Thread(target=work, daemon=True,
                          name="live-coach-ask").start()
 
-    def _on_ask_result(self, result):
+    def _on_ask_result(self, result, frame=None):
         self._asking = False
         self.btn_ask.configure_button(enabled=True, text="Ask  ➤")
         self.progress.stop()
@@ -1455,11 +1548,379 @@ class CoachPanel:
         say = result.get("say", "")
         self._set_reply(say)
         self._apply_highlight(result)
-        if self.speak_var.get() and say:
-            self.speaker.speak(say)
+        spoken = self._apply_alerts(result, say)
+        if say and not result.get("error"):
+            self._record_recap(say, result, frame, kind="ask")
+            if self.guiding:
+                self.engine.note_external_instruction(
+                    say, result.get("expect", ""))
+        if self.speak_var.get() and spoken:
+            self.speaker.speak(spoken)
         if self.guiding:
             self.coach_state.configure(text="watching your screen…")
             self._refresh_guide_ui()
+
+    # -- v0.6: alert chip (error reader / off-track) --------------------
+    def _clear_alert(self):
+        try:
+            self.alert_chip.pack_forget()
+        except Exception:
+            pass
+
+    def _apply_alerts(self, result, say):
+        """Show red/amber chip; return text to speak (fix included)."""
+        err = result.get("screen_error")
+        off = result.get("off_track")
+        if err:
+            text = f"⚠ Error on screen: {err['summary']}"
+            if err.get("fix"):
+                text += f"\nFix: {err['fix']}"
+            self.alert_chip.configure(
+                text=text, bg=COLORS["error_chip_bg"],
+                fg=COLORS["error_chip_fg"])
+            self.alert_chip.pack(fill="x", pady=(8, 0), before=self.reply)
+            self._log(f"error reader: {err['summary']}")
+            if err.get("fix") and err["fix"].lower() not in say.lower():
+                return f"{say} Fix: {err['fix']}"
+            return say
+        if off:
+            self.alert_chip.configure(
+                text=f"↩ Wrong page: that opened {off['opened']} - "
+                     "go back, then follow the step below.",
+                bg=COLORS["offtrack_chip_bg"],
+                fg=COLORS["offtrack_chip_fg"])
+            self.alert_chip.pack(fill="x", pady=(8, 0), before=self.reply)
+            self._log(f"off track: opened {off['opened']}")
+            return say
+        self._clear_alert()
+        return say
+
+    # -- v0.6: step recap ------------------------------------------------
+    def _record_recap(self, say, result, frame, kind="step"):
+        if result.get("screen_error"):
+            kind = "error"
+        elif result.get("off_track"):
+            kind = "off-track"
+        label = (result.get("highlight") or {}).get("label", "")
+        thumb = (make_thumbnail(frame.jpeg, result.get("highlight"))
+                 if frame is not None else None)
+        self.recap.add(say, label=label, thumb=thumb, kind=kind)
+        n = len(self.recap)
+        self.btn_recap.configure_button(
+            text=f"Recap ({n})" if n else "Recap")
+
+    def open_recap(self):
+        if self._recap_win is not None:
+            try:
+                self._recap_win.lift()
+                return
+            except tk.TclError:
+                self._recap_win = None
+        win = tk.Toplevel(self.root)
+        win.title("Live Coach - step recap")
+        win.configure(bg=BG)
+        win.geometry("620x720")
+        win.attributes("-topmost", bool(self.topmost_var.get()))
+        win.protocol("WM_DELETE_WINDOW", self._close_recap)
+        self._recap_win = win
+        win.after(100, lambda: exclude_tk_window(win))
+        tk.Label(win, text="✦  Step recap", bg=BG, fg=GOLD,
+                 font=(FONT, 16, "bold"), anchor="w").pack(
+                     fill="x", padx=16, pady=(14, 2))
+        goal = self.recap.goal or self.goal_entry.get().strip()
+        tk.Label(win, text=(f"Goal: {goal}" if goal else
+                            "Steps you were given, in order."),
+                 bg=BG, fg=COLORS["teal"], font=(FONT, 11),
+                 anchor="w", wraplength=580, justify="left").pack(
+                     fill="x", padx=16)
+        tk.Label(win, text="Stored only in this app's memory, "
+                           "thumbnails masked (blurred). Nothing "
+                           "leaves your PC until you export or copy.",
+                 bg=BG, fg=MUTED, font=(FONT, 9), anchor="w",
+                 wraplength=580, justify="left").pack(
+                     fill="x", padx=16, pady=(2, 8))
+        canvas = tk.Canvas(win, bg=BG, highlightthickness=0)
+        scroll = ttk.Scrollbar(win, orient="vertical",
+                               command=canvas.yview)
+        canvas.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        canvas.pack(fill="both", expand=True, padx=(16, 0))
+        inner = tk.Frame(canvas, bg=BG)
+        canvas.create_window((0, 0), window=inner, anchor="nw", width=560)
+        inner.bind("<Configure>", lambda _e: canvas.configure(
+            scrollregion=canvas.bbox("all")))
+        self._recap_photos = []
+        if not len(self.recap):
+            tk.Label(inner, text="No steps yet. Start guiding or Ask, "
+                                 "and each step will appear here as a "
+                                 "checklist.",
+                     bg=BG, fg=MUTED, font=(FONT, 11), wraplength=520,
+                     justify="left").pack(anchor="w", pady=12)
+        for i, e in enumerate(self.recap.entries, 1):
+            card = tk.Frame(inner, bg=CARD, highlightbackground=BORDER,
+                            highlightthickness=1)
+            card.pack(fill="x", pady=(0, 8))
+            stamp = time.strftime("%H:%M:%S", time.localtime(e["ts"]))
+            kind = "" if e["kind"] == "step" else f"  •  {e['kind']}"
+            head = tk.Frame(card, bg=CARD)
+            head.pack(fill="x", padx=10, pady=(8, 0))
+            tk.Checkbutton(head, bg=CARD, selectcolor=CARD_RAISED,
+                           activebackground=CARD).pack(side="left")
+            tk.Label(head, text=f"{i}.  {stamp}{kind}", bg=CARD,
+                     fg=GOLD, font=(FONT, 10, "bold")).pack(side="left")
+            if e["label"]:
+                tk.Label(head, text=f"  target: {e['label']}", bg=CARD,
+                         fg=COLORS["teal"], font=(FONT, 10)).pack(
+                             side="left")
+            tk.Label(card, text=e["text"], bg=CARD, fg=FG,
+                     font=(FONT, 11), wraplength=520,
+                     justify="left", anchor="w").pack(
+                         fill="x", padx=12, pady=(2, 8))
+            if e["thumb"]:
+                try:
+                    photo = ImageTk.PhotoImage(
+                        Image.open(io.BytesIO(e["thumb"])))
+                    self._recap_photos.append(photo)
+                    tk.Label(card, image=photo, bg=CARD).pack(
+                        anchor="w", padx=12, pady=(0, 10))
+                except Exception:
+                    pass
+        btns = tk.Frame(win, bg=BG)
+        btns.pack(fill="x", padx=16, pady=12)
+        tk.Button(btns, text="Export HTML…", command=self._export_recap,
+                  bg=GUIDE, fg=COLORS["guide_text"],
+                  font=(FONT, 11, "bold"), padx=14, pady=6).pack(side="left")
+        tk.Button(btns, text="Copy as text", command=self._copy_recap,
+                  bg=CARD_RAISED, fg=FG, padx=14, pady=6).pack(
+                      side="left", padx=(8, 0))
+        tk.Button(btns, text="Clear session", command=self._clear_recap,
+                  bg=CARD_RAISED, fg=COLORS["error"], padx=14,
+                  pady=6).pack(side="left", padx=(8, 0))
+        tk.Button(btns, text="Close", command=self._close_recap,
+                  bg=CARD_RAISED, fg=FG, padx=14, pady=6).pack(side="right")
+
+    def _close_recap(self):
+        if self._recap_win is not None:
+            try:
+                self._recap_win.destroy()
+            except Exception:
+                pass
+        self._recap_win = None
+        self._recap_photos = []
+
+    def _export_recap(self):
+        path = filedialog.asksaveasfilename(
+            parent=self._recap_win, title="Export recap as HTML",
+            defaultextension=".html",
+            filetypes=[("HTML file", "*.html")],
+            initialfile="live-coach-recap.html")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(self.recap.to_html())
+            self._log(f"Recap exported to {path} "
+                      f"({len(self.recap)} steps).")
+            self._set_reply(f"Recap exported: {path}")
+        except Exception as e:
+            self._set_reply(f"Could not export the recap ({e}). "
+                            "Try a different folder.")
+
+    def _copy_recap(self):
+        self.root.clipboard_clear()
+        self.root.clipboard_append(self.recap.to_text())
+        self.root.update()
+        self._log(f"Recap copied as text ({len(self.recap)} steps).")
+        self._set_reply("Recap copied - paste it anywhere.")
+
+    def _clear_recap(self):
+        self.recap.clear()
+        self.btn_recap.configure_button(text="Recap")
+        self._log("Recap session cleared from memory.")
+        self._close_recap()
+        self.open_recap()
+
+    # -- v0.6: I'm stuck (zoomed crop) -----------------------------------
+    def im_stuck(self):
+        if self._stuck_busy or self._asking:
+            return
+        frame = self.holder.latest if self.state == "sharing" else None
+        if frame is None:
+            self._set_reply("Press Start sharing (or Start guiding) "
+                            "first, then I'm stuck can zoom in on "
+                            "where you are.")
+            return
+        crop = make_crop(frame.jpeg, self._highlight)
+        if crop is None:
+            self._set_reply("I could not zoom that frame. Press Ask "
+                            "and tell me what you see.")
+            return
+        crop_jpeg, cw, ch, box = crop
+        crop_frame = Frame(crop_jpeg, cw, ch, frame.monitor, time.time())
+        goal = (self.engine.goal if self.guiding
+                else self.goal_entry.get().strip())
+        history = list(self.engine.history) if self.guiding else []
+        last = self.engine.last_instruction if self.guiding else ""
+        if self.guiding:
+            self.engine.suspend(20)
+        self._stuck_busy = True
+        self.btn_stuck.configure_button(enabled=False, text="Looking…")
+        self.progress.pack(fill="x", padx=16, pady=(4, 0))
+        self.progress.start(12)
+        self._set_reply("No problem - zooming in for a smaller step…")
+        self._log("I'm stuck: sending zoomed crop around "
+                  + ("last highlight." if self._highlight else "centre."))
+        brain = self.brain
+        note = ("This image is a ZOOMED CROP around the last "
+                "highlighted area of his screen."
+                if self._highlight else
+                "This image is a ZOOMED CROP of the centre of his screen.")
+
+        def work():
+            try:
+                result = brain.stuck(goal, history, crop_frame, last, note)
+            except Exception as e:
+                result = {"say": f"Coach error: {e}. Press I'm stuck again.",
+                          "highlight": None, "done": False, "error": True}
+            self.results.put(("stuck", (result, frame, box)))
+
+        threading.Thread(target=work, daemon=True,
+                         name="live-coach-stuck").start()
+
+    def _on_stuck_result(self, result, frame=None, box=None):
+        self._stuck_busy = False
+        self.btn_stuck.configure_button(enabled=True, text="I'm stuck")
+        self.progress.stop()
+        self.progress.pack_forget()
+        if result.get("highlight") and box:
+            result = dict(result)
+            result["highlight"] = remap_highlight(result["highlight"], box)
+        say = result.get("say", "")
+        self._set_reply(say)
+        self._apply_highlight(result)
+        spoken = self._apply_alerts(result, say)
+        if say and not result.get("error"):
+            self._record_recap(say, result, frame, kind="stuck")
+            if self.guiding:
+                self.engine.note_external_instruction(
+                    say, result.get("expect", ""))
+                self.coach_state.configure(text="watching your screen…")
+        if self.speak_var.get() and spoken:
+            self.speaker.speak(spoken)
+
+    # -- v0.6: voice in (hold to talk) ------------------------------------
+    def _voice_key_press(self, source):
+        self._voice_press(source)
+        return "break"
+
+    def _voice_key_release(self, source):
+        if self._voice_source == source:
+            self._voice_release(source)
+        return "break"
+
+    def _voice_press(self, source):
+        if self._recording or self._transcribing:
+            return  # key repeat while held
+        if not self.gemini_brain:
+            self._set_reply(
+                "Voice needs your Gemini key: your speech is "
+                "transcribed by Google with your key (nowhere else). "
+                "Add the free key in Settings, or type your goal.")
+            self._log("Voice pressed without a key - explained, "
+                      "nothing recorded.")
+            return
+        self.speaker.stop()
+        try:
+            self.recorder.start()
+        except VoiceInError as e:
+            self._set_reply(str(e))
+            self._log(f"Voice unavailable: {e}")
+            return
+        self._recording = True
+        self._voice_source = source
+        self._record_started = time.time()
+        self.btn_voice.configure_button(
+            text="●  Recording… release to send", bg=COLORS["danger"],
+            fg="white")
+        self.voice_status.configure(
+            text="Listening… speak now, release to send. "
+                 "(Audio goes only to Google with your key.)",
+            fg=COLORS["error"])
+
+    def _voice_release(self, source):
+        if not self._recording:
+            return
+        self._recording = False
+        self._voice_source = None
+        self._transcribing = True
+        self.btn_voice.configure_button(text="Transcribing…",
+                                        bg=CARD_RAISED, fg=FG)
+        self.voice_status.configure(text="Transcribing with Gemini…",
+                                    fg=COLORS["teal"])
+        recorder, brain = self.recorder, self.gemini_brain
+
+        def work():
+            try:
+                wav = recorder.stop()
+            except VoiceInError as e:
+                self.results.put(("voice", (False, str(e))))
+                return
+            except Exception as e:
+                self.results.put(("voice", (False,
+                                 f"Microphone problem ({e}). Type instead.")))
+                return
+            ok, text = brain.transcribe(wav)
+            self.results.put(("voice", (ok, text)))
+
+        threading.Thread(target=work, daemon=True,
+                         name="live-coach-voice").start()
+
+    def _voice_cancel(self):
+        if self._recording:
+            self.recorder.cancel()
+            self._recording = False
+            self._voice_source = None
+            self.btn_voice.configure_button(
+                text="🎙  Hold to talk (F8)", bg=ACCENT, fg="white")
+
+    def _on_voice_result(self, ok, text):
+        self._transcribing = False
+        self.btn_voice.configure_button(
+            text="🎙  Hold to talk (F8)", bg=ACCENT, fg="white")
+        self.voice_status.configure(
+            text="Voice: hold the button (or F8), say "
+                 "\u201cguide me to \u2026\u201d, release. Audio is "
+                 "transcribed by Google with your key - it goes "
+                 "nowhere else, and only while you hold.", fg=MUTED)
+        if not ok:
+            self._set_reply(text)
+            self._log(f"Voice: {text[:100]}")
+            return
+        cmd = parse_voice_command(text)
+        self._log(f"Voice heard: \"{cmd['transcript']}\" "
+                  f"-> {cmd['action']}")
+        if cmd["action"] == "none":
+            self._set_reply("I did not catch that. Hold the button, "
+                            "speak, then release.")
+            return
+        self.goal_entry.delete(0, "end")
+        self.goal_entry.insert(0, cmd["goal"])
+        if cmd["action"] == "guide":
+            self._set_reply(f"Heard you: \u201c{cmd['transcript']}"
+                            "\u201d - guiding you now.")
+            if self.speak_var.get():
+                self.speaker.speak("Got it. Guiding you now.")
+            self.start_guiding()
+        elif self.guiding:
+            self._set_reply(
+                f"Heard: \u201c{cmd['transcript']}\u201d. Goal box "
+                "updated; current guidance continues - press Stop "
+                "guiding then Start guiding to switch goals.")
+        else:
+            self._set_reply(
+                f"Heard: \u201c{cmd['transcript']}\u201d. Goal "
+                "filled in - press Start guiding, or hold talk and "
+                "say \u201cguide me to \u2026\u201d to start by voice.")
 
     def _on_close(self):
         self.stop()

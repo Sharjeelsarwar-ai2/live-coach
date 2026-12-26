@@ -47,10 +47,15 @@ COLORS = {
     "guide_text": "#1a1400",
     "teal": "#14b8a6",
     "shadow": "#05070a",
+    # v0.6 alert chips: error reader (red) / off-track go-back (amber)
+    "error_chip_bg": "#7f1d1d",
+    "error_chip_fg": "#fecaca",
+    "offtrack_chip_bg": "#78350f",
+    "offtrack_chip_fg": "#fde68a",
 }
 # Default window: big enough that the preview is the hero, adaptive to
 # the actual screen so it never opens larger than the display.
-DEFAULT_W, DEFAULT_H = 760, 980
+DEFAULT_W, DEFAULT_H = 760, 1040  # v0.6 guide card taller
 MIN_W, MIN_H = 560, 700
 
 
@@ -71,9 +76,12 @@ SHORTCUTS = {
     "<Control-f>": "popout_preview",
     "<F11>": "popout_preview",
     "<Escape>": "escape",
+    "<F8>": "voice_talk",          # hold to talk (press/release)
+    "<Control-space>": "voice_talk",
 }
-SHORTCUT_HELP = ("Enter ask  •  Ctrl+G guide me  •  Ctrl+P pause/resume  •  "
-                 "Ctrl+S start/stop  •  Ctrl+F big preview  •  Ctrl+L log")
+SHORTCUT_HELP = ("Enter ask  •  Ctrl+G guide  •  hold F8 talk  •  "
+                 "Ctrl+P pause  •  Ctrl+S start/stop  •  "
+                 "Ctrl+F preview  •  Ctrl+L log")
 
 
 def next_log_visible(current):

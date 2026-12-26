@@ -1,4 +1,4 @@
-# Live Coach v0.5 — beautiful panel + AUTO-GUIDANCE (hands-free)
+# Live Coach v0.6 — voice-in, recap, stuck, error reader, go-back
 
 Separate from Octo (Sharjeel's direction, 22 Dec 2026). v0.3 REAL
 **worked perfectly on Sharjeel's PC 26 Dec 2026**. He then asked for a
@@ -7,6 +7,43 @@ should track the live movement on the screen, like it is guiding me
 through the whole process, as i click on one button, it could see and
 tell me next step, without needing me to enter prompt"*. v0.5 is
 exactly that.
+
+## What's new in v0.6 — top-5 features (27 Dec 2026)
+
+All five are desktop features; downloads unchanged (**mss + Pillow
+only**) — voice uses Windows' built-in microphone recorder and your
+existing Gemini key, so nothing heavy ever downloads.
+
+1. **🎙 Voice-in (hold to talk).** Hold the **Hold to talk** button,
+   **F8**, or **Ctrl+Space**, speak, release. Recording uses the
+   Windows built-in mic (winmm, 16 kHz WAV, max 30s); transcription
+   is Gemini audio **with your key — audio goes only to Google, only
+   while you hold**, and the panel says so. No key = a clear message,
+   nothing recorded. Say *"guide me to install Docker"* / *"walk me
+   through these settings"* and it fills the goal **and starts
+   guiding**; a plain phrase just fills the goal box for you to press
+   Start guiding.
+2. **Recap (step replay).** Every guidance/Ask/stuck step is recorded
+   locally in memory with a timestamp, target label and a **masked
+   thumbnail** (downscaled + blurred, gold box kept). **Recap**
+   button opens a checklist timeline: **Export HTML…** (standalone
+   file, save dialog), **Copy as text**, **Clear session**. Nothing
+   leaves your PC until you export/copy.
+3. **I'm stuck.** Zooms a crop around the last highlight (or screen
+   centre) and asks for a **simpler, smaller alternative step** —
+   never the same instruction repeated. The highlight is mapped back
+   onto your full screen.
+4. **Error reader.** If a clearly visible error dialog/banner is on
+   screen, a **red chip** names it in plain words and the **fix is
+   spoken proactively**. Strict rules against false alarms (normal
+   warnings/content mentioning errors don't count).
+5. **Undo / go-back.** Each step now records what the next screen
+   *should* look like (`expect`). If you open the wrong page, an
+   **amber chip** appears and the coach says *"That opened X — go
+   back, then…"*, highlighting the back/close button when visible.
+
+Without a key, MockBrain demos all of this deterministically (labelled
+demo go-back + error chip in the auto sequence).
 
 ## What's new in v0.5 — Guide me (auto-guidance)
 
@@ -124,7 +161,7 @@ one frame at Ask time goes to Google (and only with a key set).
 
 ## Install on Windows (E drive, C drive stays untouched)
 
-1. Unzip `live-coach-v0.5.zip` to e.g. `E:\LiveCoach` (fresh folder).
+1. Unzip `live-coach-v0.6.zip` to e.g. `E:\LiveCoach` (fresh folder).
    Coming from v0.3/v0.4: copy your existing `app\config.json` (your key)
    into the new `app` folder, or just paste the key in Settings again.
 2. Double-click `app\run.bat` — first run creates `app\.venv` and
@@ -145,7 +182,13 @@ one frame at Ask time goes to Google (and only with a key set).
 ```
 .venv\Scripts\python main.py --selftest
 ```
-Expect `38/38 checks passed` (v0.4's 29 plus 9 v0.5 checks:
+Expect `48/48 checks passed` (v0.5's 38 plus 10 v0.6 checks:
+voice command parser, MCI recorder with fakes + graceful no-mic,
+Gemini transcribe body/fake/no-key, recap masked thumbnail + escaped
+standalone HTML/text/clear, stuck crop geometry + highlight remap,
+stuck prompt/mock, error/off_track/expect schema parse (strict,
+overrides wait/done), prompts carry the schema, engine expect
+history + alert bypass, v0.6 wiring + light deps; and v0.5's:
 auto-guide state machine — initial/click/settle trigger, cooldown,
 wait/done, repeat suppression, max-steps quota guard, manual-ask
 suspension, change-while-looking, click watcher with fakes,
@@ -156,9 +199,33 @@ mapping, config save/load, no-key-in-package, voice command, light
 deps). No real API call and no key in the selftest. Verified in Mica's
 sandbox 26 Dec 2026 including a GUI smoke test with screenshots
 (idle panel, guiding step 1 + highlight + Step badge, done state,
-manual Ask, Stop). Real click detection, Gemini auto-step
-quality/latency, quota burn, overlay click-through and Windows
-voice are your PC test.
+manual Ask, Stop; v0.6: idle with voice/stuck/recap row, red error
+chip + highlight, recap checklist with masked thumbnails, mock
+I'm-stuck end-to-end). Real click detection, Gemini auto-step
+quality/latency, quota burn, overlay click-through, Windows
+voice-out, **microphone recording + Gemini audio transcription
+quality, and error/off-track judgement on real screens are your
+PC test** — none of those can be verified in the sandbox.
+
+## Verification checklist (v0.6 test script)
+
+- [ ] `--selftest` prints 48/48; panel shows Hold to talk / I'm stuck
+      / Recap row in the gold card, footer mentions hold F8
+- [ ] With key saved: **hold F8**, say "guide me to open my downloads
+      folder", release → goal fills, guiding starts by itself
+- [ ] Hold the talk button, say a plain phrase ("installing Docker")
+      → goal fills only, nothing starts until you press Start guiding
+- [ ] Mic denied/unplugged or no key → plain message, no crash,
+      nothing recorded
+- [ ] Guide 3-4 steps → **Recap (n)** → checklist with masked
+      thumbnails; Export HTML opens standalone in a browser; Copy as
+      text pastes a checklist; Clear session empties it
+- [ ] Mid-guidance press **I'm stuck** → smaller/different step,
+      highlight lands on the right place on the full screen
+- [ ] Open a wrong app mid-guidance → amber "Wrong page" chip +
+      "That opened X — go back, then…" spoken
+- [ ] Trigger a real error dialog (e.g. failed install) while guiding
+      → red chip + fix spoken; normal pages raise no chip
 
 ## Verification checklist (v0.5 auto-guidance test script)
 
@@ -230,7 +297,13 @@ guiding when a click/screen-change settles — that single latest frame
 key set. The local preview stream, click watcher (position only, used
 to ignore clicks on the panel itself, never logged/sent) and
 MockBrain mode send nothing anywhere. Your key lives only in
-`config.json` on your PC.
+`config.json` on your PC. **Voice (v0.6):** the mic records only
+while you hold the button/F8 (red Recording state, 30s cap); the WAV
+is held in memory/a temp file that is deleted immediately after, and
+sent only to Google's Gemini API with your key for transcription —
+nowhere else, never stored. **Recap (v0.6):** steps + masked
+(blurred) thumbnails live only in app memory; they become a file
+only if you Export HTML and choose where, or text if you Copy.
 
 ## Known limits
 
@@ -241,8 +314,14 @@ MockBrain mode send nothing anywhere. Your key lives only in
   off. The reply text is the source of truth.
 - Overlay click-through is best effort (Windows transparent window);
   preview highlight always works.
-- Voice is the default Windows voice; voice *in* (talk instead of type)
-  is next, then Octo integration only after this proves itself.
+- Voice out is the default Windows voice. Voice *in* (v0.6) needs
+  your Gemini key + internet (transcription is Google-side, not
+  offline) and a working Windows mic; accent/app-name accuracy is a
+  PC test. Octo integration only after this proves itself.
+- Error reader / go-back judgement depends on the model reading the
+  screen; prompts are strict (clear error UI only, compare vs the
+  previous step's `expect`, unsure = wait), but a misread is possible
+  — the chip is advice, your eyes win.
 - Auto-guidance quality depends on the model reading the settled
   screen; if it waits when it shouldn't, click again or Ask manually.
   Fast-changing screens (video, animations) may trigger extra looks —

@@ -66,7 +66,7 @@ class AutoGuideEngine:
         self.goal = ""
         self.step = 0            # instructions given so far
         self.calls = 0           # auto brain calls made (quota count)
-        self.history = []        # instruction texts, in order
+        self.history = []        # [{say, expect}] in order (v0.6)
         self.last_instruction = ""
         self.last_reason = ""
         self._pending_reason = None
@@ -107,6 +107,20 @@ class AutoGuideEngine:
         self.state = "idle"
         self._pending_reason = None
         return self.state
+
+    @property
+    def last_expect(self):
+        """What the last step said the next screen should look like."""
+        return self.history[-1].get("expect", "") if self.history else ""
+
+    def note_external_instruction(self, say, expect=""):
+        """Record an instruction given outside auto mode (I'M STUCK /
+        manual Ask) so the next auto look has its expect to compare
+        against and never repeats it verbatim."""
+        say = (say or "").strip()
+        if say:
+            self.history.append({"say": say, "expect": expect or ""})
+            self.last_instruction = say
 
     @property
     def active(self):
@@ -185,15 +199,20 @@ class AutoGuideEngine:
             self.state = "idle"
             self._pending_reason = None
             return {"kind": "error", "say": say}
-        if result.get("done"):
+        # v0.6: a clear on-screen error or a wrong-page (off_track)
+        # is new information - it overrides wait/done and is never
+        # repeat-suppressed, the fix/go-back must be spoken.
+        alert = bool(result.get("screen_error") or result.get("off_track"))
+        if result.get("done") and not alert:
             self.state = "done"
             self._pending_reason = None
             if say:
                 self.step += 1
-                self.history.append(say)
+                self.history.append({"say": say,
+                                     "expect": result.get("expect", "")})
                 self.last_instruction = say
             return {"kind": "done", "say": say, "step": self.step}
-        if result.get("wait") or not say:
+        if (result.get("wait") and not alert) or not say:
             self.waits += 1
             self.state = "watching"
             # Don't nag: back off, and only re-check on NEW activity.
@@ -206,7 +225,7 @@ class AutoGuideEngine:
         # twice; a near-repeat (gentle rephrase) is allowed once.
         sim = similarity(say, self.last_instruction) if self.last_instruction else 0.0
         exact = _normalize(say) == _normalize(self.last_instruction) and bool(say)
-        if exact or (sim >= 0.85 and self._near_repeat_used):
+        if not alert and (exact or (sim >= 0.85 and self._near_repeat_used)):
             self.suppressed += 1
             self.state = "watching"
             self._next_allowed = max(self._next_allowed,
@@ -219,7 +238,8 @@ class AutoGuideEngine:
             self._near_repeat_used = False
 
         self.step += 1
-        self.history.append(say)
+        self.history.append({"say": say,
+                             "expect": result.get("expect", "")})
         self.last_instruction = say
         self.state = "watching"
         self._rearm_if_changed_while_looking(now)

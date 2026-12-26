@@ -58,6 +58,49 @@ outside the page or draw on the real desktop, so auto-guidance is driven by
 The Windows desktop app (`../app/`) adds real click detection and an
 on-screen overlay.
 
+**v5 top-5 (27 Dec 2026):**
+
+1. **Voice-in** — Talk buttons on the main page and in the floating
+   panel (PiP + popup) use the Web Speech API
+   (`SpeechRecognition`/`webkitSpeechRecognition`, Chrome/Edge) with a
+   live interim transcript. "Walk me through X" sets goal X and starts
+   guiding; "stop / pause / resume / I'm stuck" are commands; anything
+   else is a manual Ask. The mic is a control, not a second prompt
+   panel — the transcript routes into the same goal/Ask state, so the
+   one-prompt-panel rule holds. Unsupported browsers get a plain
+   message and typing still works. Honest note in the UI: the browser's
+   speech service may process the audio to transcribe it; only the
+   transcript text reaches the page and audio is never sent to Gemini.
+2. **Step replay / recap** — every step (auto, Ask, I'm-stuck) is
+   recorded with timestamp, text, target and a small **masked**
+   thumbnail (320px JPEG from the same anti-mirror canvas path), shown
+   as a checklist in the Session recap section on the main page (the
+   panel's Recap button focuses it). Download a standalone HTML file,
+   copy as text, or Clear session. Kept only in page memory until you
+   export; closing the tab discards it. Capped at 40 steps.
+3. **I'm stuck** — button on main + panel. Sends a zoomed crop
+   (~2.2x) of the masked frame around the last highlight (or centre)
+   plus goal and step history, with a dedicated prompt: smaller,
+   simpler step or alternative route, never the previous instruction
+   word for word. Highlight coords come back crop-relative and are
+   mapped back to the full frame for the overlay.
+4. **Error reader** — schema field `error {detected, summary, fix}` in
+   the ask, auto and stuck prompts. Only clear error UI (dialog, red
+   banner/text, "failed...") counts; unsure means `detected:false`. A
+   red chip shows in panel + main and the fix is always spoken. An
+   error breaks auto-guidance silence (never `wait` through an error).
+5. **Undo / go-back** — schema field `off_track {detected, opened,
+   go_back}` plus `expect` per step (history stores what the screen
+   should look like after each step). If the next frame clearly shows
+   something different was opened, the reply is enforced to the format
+   "That opened X — go back (...), then ...", the back/close control
+   is highlighted, and an amber chip shows in panel + main.
+
+Demo mode returns the new fields too: Ask about an "error" or say you
+clicked the "wrong" thing to see the chips without a key; I'm stuck
+gives a demo smaller step. Schema stays backward compatible — old
+replies without the new fields parse with safe defaults.
+
 Without a key, **demo mode** walks a deterministic 3-step flow with
 highlights so visitors see how it feels. Free key:
 <https://aistudio.google.com/apikey> — paste it in Settings on the page.
@@ -113,7 +156,14 @@ sharing. No serverless functions, no rewrites needed (single page).
 - Frames sent only on Ask, or while guiding when a change has settled —
   never continuous video; the preview never leaves the device.
 - Nothing stored server-side (there is no server); frames live in memory
-  for one request.
+  for one request. The session recap (step text + small masked
+  thumbnails) lives only in page memory until you download/copy it or
+  clear the session.
+- Voice-in uses the browser's speech recognition; the browser vendor's
+  speech service may process the audio. Only transcript text reaches
+  the page, and audio is never sent to Gemini. The mic only listens
+  after you tap Talk, and stops on tap-again, Stop sharing, or when
+  you finish speaking.
 - Key in `localStorage` only, sent only to Google
   (`generativelanguage.googleapis.com`, `x-goog-api-key` header).
 - Pause freezes guidance; Stop ends the share and clears stream tracks.
@@ -128,7 +178,15 @@ sharing. No serverless functions, no rewrites needed (single page).
   on busy screens (video/animation) — settle debounce, cooldown, the
   model's `wait` reply, repeat suppression and the max-steps cap bound it.
   Manual Ask always works.
-- Voice uses the browser's `speechSynthesis`; available voices vary.
+- Voice out uses the browser's `speechSynthesis`; available voices
+  vary. Voice in needs Chrome/Edge (`SpeechRecognition`); Firefox and
+  Safari get the graceful unsupported message. Recognition accuracy
+  with app names/accents is a real-browser test.
+- Error/off-track detection is the model's judgement over one frame,
+  gated to clear evidence by prompt + schema sanitising — it can miss
+  subtle errors or (rarely) flag a screen wrongly; the reply text and
+  your own eyes stay the source of truth. I'm-stuck sends one zoomed
+  crop frame to Gemini like any other guidance frame.
 - Document Picture-in-Picture needs Chrome/Edge and a user gesture;
   other browsers get the popup panel (not always-on-top; its preview is
   ~2fps snapshots rather than live video), and popup blockers must allow

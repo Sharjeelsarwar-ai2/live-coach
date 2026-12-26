@@ -3,6 +3,24 @@
 All notable changes to Live Coach, newest first. Full design history
 lives in [`PLAN.md`](PLAN.md).
 
+## v0.6 / Web v5 — Top 5 features (27 Dec 2026)
+
+- **Voice-in:** hold-to-talk on both platforms. Desktop records via
+  Windows winmm (zero downloads; requirements still mss + Pillow)
+  and transcribes with Gemini audio using your key; web uses the
+  browser SpeechRecognition API (Chrome/Edge). "Walk me through X"
+  fills the goal and starts guiding.
+- **Step recap:** local checklist timeline with masked thumbnails,
+  standalone HTML export, copy-as-text, clear session.
+- **I'm stuck:** zoomed crop around the last highlight, simpler
+  alternative step, never a verbatim repeat.
+- **Error reader:** schema `error{detected,summary,fix}`; clear
+  error UI only, red chip, fix spoken proactively.
+- **Go-back awareness:** schema `off_track{detected,opened,go_back}`
+  plus per-step `expect` in history; "That opened X — go back,
+  then…" with back/close highlighted.
+- Desktop selftest 48/48; web headless checks 98/98.
+
 ## v0.5 — Beautiful panel + auto-guidance (26 Dec 2026)
 
 - **Guide-me mode:** type one goal, press Start guiding, then just

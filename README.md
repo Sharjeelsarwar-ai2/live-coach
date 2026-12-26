@@ -9,19 +9,19 @@ highlight around the exact button to click. You click. It sees the new
 screen and gives you the next step — hands-free, no prompts to type.
 
 > Built by [Muhammad Sharjeel Sarwar](https://github.com/Sharjeelsarwar-ai2)
-> · Desktop **v0.5** · Python + tkinter · Windows-first · MIT
+> · Desktop **v0.6** · Web **v5** · Python + tkinter · Windows-first · MIT
 
 ---
 
 ## Screenshot
 
-<!-- TODO(Sharjeel): drop a real screenshot of the v0.5 panel here as
+<!-- TODO(Sharjeel): drop a real screenshot of the v0.6 panel here as
      docs/screenshot.png, then uncomment the image line below.
      A real capture from your PC is better than any mockup. -->
 
 <!-- ![Live Coach panel guiding a settings page](docs/screenshot.png) -->
 
-_Screenshot coming soon — the v0.5 panel will be shown here at
+_Screenshot coming soon — the v0.6 panel will be shown here at
 `docs/screenshot.png`._
 
 ## What it does
@@ -68,6 +68,23 @@ The hands-free loop is the heart of v0.5:
 
 ## Features
 
+- **Voice-in** — hold 🎙 Talk (desktop: hold F8 / Ctrl+Space; web:
+  Chrome/Edge speech recognition) and say *"walk me through…"* —
+  the goal fills itself and guiding starts. Desktop audio is
+  transcribed by Google with your own key, only while you hold;
+  web audio is handled by your browser's speech service and only
+  the transcript text is used
+- **Step recap** — every step is recorded locally with a masked
+  thumbnail; export a standalone HTML checklist or copy as text.
+  Nothing leaves your machine until you export
+- **I'm stuck** — one tap sends a zoomed crop around the last
+  highlight and gets a smaller, simpler alternative step — never
+  the same instruction repeated
+- **Error reader** — clear error dialogs are spotted proactively,
+  explained in a red chip, and the fix is spoken
+- **Go-back awareness** — click the wrong thing and the coach says
+  *"That opened X — go back, then…"* with the back/close control
+  highlighted
 - **Guide-me mode** — one goal, then click-through hands-free guidance
   with spoken steps, a step counter, and progress dots
 - **Gold highlight** — thick, labelled box on the live preview, a
@@ -96,7 +113,7 @@ You need Python 3.11+ from [python.org](https://www.python.org)
 
 **Option A — release zip (easiest)**
 
-1. Download `live-coach-v0.5.zip` from the
+1. Download `live-coach-v0.6.zip` from the
    [Releases](../../releases) page and unzip it into a **fresh folder**,
    e.g. `E:\LiveCoach`.
 2. Double-click `app\run.bat`. First run creates a virtual environment
@@ -243,7 +260,7 @@ Privacy is designed in, not bolted on:
   per-window capture, and — only with per-action approval — assisted
   control. Guide-first, never auto-control, is the standing rule.
 
-See [`CHANGELOG.md`](CHANGELOG.md) for how v0.1 grew into v0.5, and
+See [`CHANGELOG.md`](CHANGELOG.md) for how v0.1 grew into v0.6, and
 [`PLAN.md`](PLAN.md) for the full design.
 
 ## License

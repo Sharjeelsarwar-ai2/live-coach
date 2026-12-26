@@ -7,7 +7,12 @@
    page, same device) with the gold highlight overlay. Snapshots arrive
    already masked by the main page (coach UI painted over) so an
    entire-screen share can't mirror-loop. Holds no API key
-   and makes no network calls of its own. */
+   and makes no network calls of its own.
+   v5: mic button runs Web Speech recognition in THIS popup (interim
+   transcript shown here; final transcript sent to the main page, which
+   routes it to the same goal/Ask state), I'm-stuck + Recap buttons,
+   error/off-track chips from the snapshot. The browser's speech
+   service may process audio; only transcript text crosses windows. */
 
 const root = document.getElementById("floatPanel");
 const fp = {};
@@ -38,6 +43,67 @@ fp.share.addEventListener("click", () => send("share"));
 fp.pause.addEventListener("click", () => send("pause"));
 fp.stop.addEventListener("click", () => send("stop"));
 fp.speak.addEventListener("change", () => send("speak", { speak: fp.speak.checked }));
+if (fp.stuck) fp.stuck.addEventListener("click", () => send("stuck"));
+if (fp.recap) fp.recap.addEventListener("click", () => send("recap"));
+
+/* Voice-in (popup): recognition runs here so the mic prompt belongs to
+   the window the user tapped; the final transcript goes to the main
+   page. Graceful message where SpeechRecognition is unavailable. */
+let panelRecognition = null, panelListening = false;
+function setPanelMic(listening) {
+  panelListening = listening;
+  if (!fp.mic) return;
+  fp.mic.classList.toggle("listening", listening);
+  fp.mic.setAttribute("aria-pressed", listening ? "true" : "false");
+  fp.mic.textContent = listening ? "● Listening… tap to stop" : "🎙 Talk";
+}
+function panelVoiceUnsupported() {
+  const msg = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works.";
+  if (fp.voiceTranscript) fp.voiceTranscript.textContent = msg;
+}
+if (fp.mic) fp.mic.addEventListener("click", () => {
+  if (panelListening && panelRecognition) { try { panelRecognition.stop(); } catch (_) {} return; }
+  const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
+  if (!Ctor) { panelVoiceUnsupported(); return; }
+  panelRecognition = new Ctor();
+  panelRecognition.lang = navigator.language || "en-US";
+  panelRecognition.interimResults = true;
+  panelRecognition.continuous = false;
+  panelRecognition.maxAlternatives = 1;
+  let finalText = "";
+  panelRecognition.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const t = e.results[i][0].transcript;
+      if (e.results[i].isFinal) finalText += t; else interim += t;
+    }
+    if (fp.voiceTranscript)
+      fp.voiceTranscript.textContent = "Listening: “" + (finalText + interim).trim() + "”";
+  };
+  panelRecognition.onerror = (e) => {
+    if (fp.voiceTranscript) fp.voiceTranscript.textContent =
+      e.error === "not-allowed" || e.error === "service-not-allowed"
+        ? "Microphone blocked — allow mic access for this site, then tap Talk again."
+        : e.error === "no-speech"
+          ? "I didn't hear anything — tap Talk and say your goal."
+          : "Voice recognition hiccup (" + (e.error || "unknown") + ") — tap Talk to try again, or type instead.";
+  };
+  panelRecognition.onend = () => {
+    setPanelMic(false);
+    const text = finalText.trim();
+    if (text) {
+      if (fp.voiceTranscript) fp.voiceTranscript.textContent = "Heard: “" + text + "”";
+      send("voice", { transcript: text });
+    }
+  };
+  try {
+    panelRecognition.start();
+    setPanelMic(true);
+    if (fp.voiceTranscript) fp.voiceTranscript.textContent = "Listening… say “walk me through …” or ask a question.";
+  } catch (_) { setPanelMic(false); panelVoiceUnsupported(); }
+});
+if (!(window.SpeechRecognition || window.webkitSpeechRecognition) && fp.voiceNote)
+  fp.voiceNote.textContent = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works, and the browser's speech service may process audio when voice is used; audio is never sent to Gemini.";
 
 /*PURE-BEGIN*/
 function highlightPercent(h) {
@@ -113,6 +179,11 @@ function render(s) {
   fp.pause.textContent = s.paused ? "Resume" : "Pause";
   fp.stop.disabled = !s.sharing;
   if (document.activeElement !== fp.speak) fp.speak.checked = !!s.speak;
+  if (fp.errorChip) { fp.errorChip.hidden = !s.errorChip; fp.errorChip.textContent = s.errorChip || ""; }
+  if (fp.offTrackChip) { fp.offTrackChip.hidden = !s.offTrackChip; fp.offTrackChip.textContent = s.offTrackChip || ""; }
+  if (fp.alertChips) fp.alertChips.hidden = !(s.errorChip || s.offTrackChip);
+  if (fp.stuck) fp.stuck.disabled = !!s.busy;
+  if (fp.recap) fp.recap.textContent = "Recap" + (s.recapCount ? " (" + s.recapCount + ")" : "");
   renderPreview(s);
 }
 

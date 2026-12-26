@@ -10,7 +10,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>[hidden]{display:none!important}template{display:none!important}</style>
-<link rel="stylesheet" href="styles.css?v=20261226d">
+<link rel="stylesheet" href="styles.css?v=20261227a">
 </head>
 <body class="pip-body">
   <!-- Same markup as #panelTemplate in index.html. This page is the popup
@@ -39,6 +39,10 @@
       <span class="fp-thinking" data-fp="thinking" hidden><span class="spinner" aria-hidden="true"></span> Looking…</span>
     </div>
     <p class="fp-reply" data-fp="reply" aria-live="polite">Hi, I'm Mica. Tell me your goal below and I'll walk you through it, one step at a time.</p>
+    <div class="alert-chips" data-fp="alertChips" hidden>
+      <p class="alert-chip error" data-fp="errorChip" hidden></p>
+      <p class="alert-chip offtrack" data-fp="offTrackChip" hidden></p>
+    </div>
     <p class="fp-guide-status" data-fp="guideStatus" role="status"></p>
     <form data-fp="goalForm">
       <label class="field-label" for="fpGoal">Your goal — say it once</label>
@@ -52,6 +56,13 @@
         <button class="btn btn-emerald" type="submit">Ask</button>
       </div>
     </form>
+    <div class="fp-actions">
+      <button class="btn btn-emerald btn-sm mic-btn" data-fp="mic" type="button" aria-pressed="false">🎙 Talk</button>
+      <button class="btn btn-ghost btn-sm" data-fp="stuck" type="button">I'm stuck</button>
+      <button class="btn btn-ghost btn-sm" data-fp="recap" type="button">Recap</button>
+    </div>
+    <p class="voice-transcript" data-fp="voiceTranscript" role="status"></p>
+    <p class="voice-note" data-fp="voiceNote">Voice uses your browser's speech recognition (Chrome/Edge) — the browser's speech service may process your audio to transcribe it. Only the transcript text is used here; audio is never sent to Gemini.</p>
     <div class="fp-controls">
       <button class="btn btn-emerald btn-sm" data-fp="share" type="button">Share</button>
       <button class="btn btn-ghost btn-sm" data-fp="pause" type="button" disabled>Pause</button>
@@ -63,6 +74,6 @@
     </div>
     <p class="fp-note" data-fp="note">Your live screen and the gold highlight show at the top of this panel.</p>
   </div>
-<script src="panel.js?v=20261226d"></script>
+<script src="panel.js?v=20261227a"></script>
 </body>
 </html>

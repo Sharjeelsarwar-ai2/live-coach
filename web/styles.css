@@ -368,3 +368,10 @@ body.pip-body{background:linear-gradient(165deg,var(--panel2),var(--ink) 75%);mi
   .fp-pill{font-size:.76rem;padding:.3rem .55rem}
   .fp-primary .btn{font-size:.84rem;padding:.55rem .25rem}
 }
+
+/* v7 Talk fix: panel controls always clickable — nothing overlays them. */
+.float-panel .fp-controls-card,.float-panel .fp-goal-card{position:relative;z-index:2}
+.float-panel button,.float-panel input,.float-panel label{pointer-events:auto}
+.float-panel .mic-btn{cursor:pointer}
+#shareBtn.attention{animation:floatpulse 1.1s var(--ease) 3}
+@media (prefers-reduced-motion:reduce){#shareBtn.attention{animation:none}}

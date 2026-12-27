@@ -9,7 +9,7 @@ highlight around the exact button to click. You click. It sees the new
 screen and gives you the next step — hands-free, no prompts to type.
 
 > Built by [Muhammad Sharjeel Sarwar](https://github.com/Sharjeelsarwar-ai2)
-> · Desktop **v0.7** · Web **v6** · Python + tkinter · Windows-first · MIT
+> · Desktop **v0.7** · Web **v7** · Python + tkinter · Windows-first · MIT
 
 ---
 

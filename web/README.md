@@ -58,6 +58,23 @@ outside the page or draw on the real desktop, so auto-guidance is driven by
 The Windows desktop app (`../app/`) adds real click detection and an
 on-screen overlay.
 
+**v7 Talk + Share fix (27 Dec 2026):** Sharjeel reported Talk dead in
+the floating window and screen sharing not working. Root cause: the
+PiP wiring referenced a `stop` button that no longer exists in the
+panel markup and threw before Talk/Stuck/Next were wired (rendering
+threw the same way). All panel refs are now guarded. Talk and Share
+in the PiP/popup delegate to the main page — recognition, the mic
+permission pre-flight (`getUserMedia`, released immediately) and
+`getDisplayMedia` all run in the main-page context; listening state,
+interim/final transcript (streamed into the goal box), share status
+and exact errors (mic blocked / no speech / share denied) stream
+back to the panel, never silent. If Chrome refuses a panel-triggered
+share for lack of a main-tab gesture, the main tab is focused, the
+Share button flashes, and the panel says to click Share there.
+Options-object rejections fall back to a plain `{video:true}` call;
+user cancels are not retried. Tests:
+`node ../tests/talk-share-v7.mjs` (47 checks).
+
 **v6 workflow fix (27 Dec 2026):** guidance no longer stalls after
 step 1. Multi-region change detection (96x54 thumb, hot-cell diff,
 coach-mask cells and clock corner excluded) catches small clicks like

@@ -3,6 +3,32 @@
 All notable changes to Live Coach, newest first. Full design history
 lives in [`PLAN.md`](PLAN.md).
 
+## Web v7 — Talk + Share floating-panel fix (27 Dec 2026)
+
+- **Talk dead in floating window — root cause:** PiP wiring referenced
+  `refs.stop`, absent from the v6 panel markup, and threw before
+  Speak/Talk/Stuck/Next/Stop-guiding/Recap got listeners; panel
+  rendering threw at the same ref. All refs guarded now.
+- **Talk delegates to the main page** (PiP + popup): recognition and
+  a first-click mic permission pre-flight (`getUserMedia`, tracks
+  stopped immediately) run in the main-page context; starting /
+  listening state, interim+final transcript into the goal box, and
+  exact errors (mic blocked with address-bar guidance, no speech,
+  no mic, network) stream back to the panel. Tap Talk to start,
+  tap again to stop; barge-in stops TTS; voice commands unchanged.
+- **Screen sharing audit:** panel Share delegates to the main page;
+  options-object rejections fall back to plain `{video:true}` (user
+  cancel/deny never retried); preview explicitly played and attached
+  to PiP; track-ended reason surfaced; concurrent picker guard. If
+  Chrome needs the gesture in the main tab, the panel says "click
+  Share screen in the main Live Coach tab", the tab is focused and
+  the Share button flashes. Share status/errors show in panel+main,
+  never silent.
+- Cache-bust `v=20261227c`. Tests: `tests/talk-share-v7.mjs` 47/47
+  (simulated PiP/popup/main message flow, mic + share success /
+  denied / options-rejection / track-ended), workflow-v6 25/25,
+  panel listening screenshots at 440/360.
+
 ## v0.7 / Web v6 — Workflow fix + panel redesign (27 Dec 2026)
 
 - **No more stall after step 1** (Sharjeel: "it tells me step 1, then

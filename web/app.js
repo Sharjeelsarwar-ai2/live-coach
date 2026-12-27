@@ -63,7 +63,8 @@ const state = {
   stream: null, sharing: false, paused: false, guiding: false, busy: false,
   step: 0, history: [], lastReply: "", goal: "", // history: [{reply, expect}]
   recap: [], lastError: null, lastOffTrack: null, lastHighlight: null,
-  voiceListening: false, voiceTranscript: "",
+  voiceListening: false, voiceTranscript: "", voiceText: "",
+  voicePhase: "idle", // idle | starting | listening
   lastCallAt: 0, lastCallDoneAt: 0, lastSentThumb: null, prevThumb: null,
   thumbMaskCells: [], lastMoveAt: 0, pendingChange: false, pendingReason: "",
   pendingSince: 0, changedWhileLooking: false, recheckAt: 0,
@@ -75,6 +76,7 @@ const state = {
   demoAskCount: 0, manualSuspendUntil: 0,
   statusMode: "idle", statusText: "Not sharing", targetLabel: "", highlight: null,
   displaySurface: "", // 'monitor' | 'window' | 'browser' | 'unknown' once sharing
+  shareStatus: "", shareStarting: false,
 };
 
 const settings = {
@@ -528,16 +530,33 @@ function demoStuck() {
 }
 
 /* ---------------- sharing ---------------- */
-async function startSharing() {
+function setShareStatus(text) {
+  state.shareStatus = text || "";
+  if (text) { els.guideStatus.textContent = text; log(text); }
+  syncPanel();
+}
+async function startSharing(source) {
+  source = source || "main";
   if (state.sharing) return true;
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-    say("This browser doesn't support screen sharing. Try Chrome, Edge or Firefox on a desktop.", { speak: false });
+  if (state.shareStarting) {
+    setShareStatus("Share picker is already open — pick a Window there, or cancel it and try again.");
     return false;
   }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+    const msg = "This browser doesn't support screen sharing. Try Chrome, Edge or Firefox on a desktop.";
+    setShareStatus(msg); say(msg, { speak: false }); refreshChrome();
+    return false;
+  }
+  state.shareStarting = true;
+  setShareStatus(source === "panel"
+    ? "Opening the share picker from the main Live Coach tab…"
+    : "Opening the share picker — pick a Window (cleanest).");
   try {
     // Prefer a single Window (no mirror loop possible), exclude this tab
     // from the picker, allow switching surface mid-share. Browsers that
-    // reject unknown options fall back to the plain call.
+    // reject the options object fall back to the plainest call. A user
+    // cancel/deny (NotAllowed/Abort) is NOT retried — that would reopen
+    // the picker they just dismissed.
     let stream;
     try {
       stream = await navigator.mediaDevices.getDisplayMedia({
@@ -548,15 +567,14 @@ async function startSharing() {
         monitorTypeSurfaces: "include",
       });
     } catch (optErr) {
-      if (optErr && (optErr.name === "NotAllowedError" || optErr.name === "AbortError")) throw optErr;
-      stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: 15, max: 30 } }, audio: false,
-      });
+      if (!isShareOptionsError(optErr)) throw optErr;
+      stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
     }
     state.stream = stream;
     state.sharing = true;
     state.paused = false;
     els.video.srcObject = stream;
+    if (els.video.play) els.video.play().catch(() => {});
     els.empty.hidden = true;
     if (els.canvas) els.canvas.hidden = false;
     startMainPreviewLoop();
@@ -564,25 +582,39 @@ async function startSharing() {
     const settings0 = track && track.getSettings ? track.getSettings() : {};
     state.displaySurface = shareSurfaceKind(settings0.displaySurface);
     if (track) {
-      track.addEventListener("ended", () => stopSharing("Sharing ended from the browser's own stop button."));
+      track.addEventListener("ended", () => {
+        if (state.stream === stream)
+          stopSharing("Sharing ended from the browser's own stop button. Press Share screen to share again.");
+      });
       const label = track.label || "your screen";
       els.previewCaption.textContent = "Mica can see: " + label + ". " + shareSurfaceNote(state.displaySurface);
     }
-    log(state.displaySurface === "monitor"
+    setShareStatus(state.displaySurface === "monitor"
       ? "Entire screen shared — coach panel is masked to stop mirror loops; sharing a Window is cleaner. Nothing is sent until you Ask or a change settles while guiding."
       : "Sharing started. Nothing is sent until you Ask or a change settles while guiding.");
-    refreshChrome();
+    refreshChrome(); // also attaches the stream to the PiP preview
     maybeAutoOpenPanel();
     return true;
   } catch (err) {
-    const denied = err && (err.name === "NotAllowedError" || err.name === "AbortError");
-    say(denied
-      ? "Sharing was cancelled or denied — that's fine, nothing was captured. Press Share screen when you're ready and pick a window."
-      : "Could not start sharing (" + (err && err.name ? err.name : "unknown error") + "). Try again, or use Chrome/Edge on desktop.",
-      { speak: false });
-    log("Share not started.");
+    const msg = shareErrorMessage(err, source);
+    setShareStatus(msg);
+    say(msg, { speak: false });
+    if (source === "panel") {
+      // getDisplayMedia needs a user gesture in the main document; a
+      // PiP/popup click may not count. Bring the main tab forward and
+      // point at the real Share button instead of failing silently.
+      try { window.focus(); } catch (_) {}
+      if (els.shareBtn) {
+        els.shareBtn.classList.add("attention");
+        if (els.shareBtn.scrollIntoView) els.shareBtn.scrollIntoView({ block: "center" });
+        setTimeout(() => els.shareBtn.classList.remove("attention"), 3600);
+      }
+    }
     refreshChrome();
     return false;
+  } finally {
+    state.shareStarting = false;
+    syncPanel();
   }
 }
 function stopSharing(reason) {
@@ -598,7 +630,7 @@ function stopSharing(reason) {
   showHighlight(null);
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   els.previewCaption.textContent = "Preview stays on this device. Only single settled frames are ever sent — never a video stream.";
-  if (reason) log(reason);
+  if (reason) { state.shareStatus = reason; log(reason); }
   refreshChrome();
 }
 function togglePause() {
@@ -905,7 +937,7 @@ function stopTickSources() {
   }
 }
 
-async function startGuiding(goalOverride) {
+async function startGuiding(goalOverride, source) {
   const goal = (goalOverride != null ? goalOverride
     : (els.goal ? els.goal.value : state.goal || "")).trim();
   if (!goal) {
@@ -914,8 +946,8 @@ async function startGuiding(goalOverride) {
     return;
   }
   if (!state.sharing) {
-    const ok = await startSharing();
-    if (!ok) { els.guideStatus.textContent = "Guiding needs sharing first — pick a window or screen to continue."; return; }
+    const ok = await startSharing(source || "main");
+    if (!ok) { if (!state.shareStatus) els.guideStatus.textContent = "Guiding needs sharing first — pick a window or screen to continue."; return; }
   }
   if (state.paused) togglePause();
   state.goal = goal;
@@ -957,10 +989,10 @@ function stopGuiding(announce = true) {
 }
 
 /* ---------------- manual ask ---------------- */
-async function manualAsk(question) {
+async function manualAsk(question, source) {
   if (state.busy) return;
   if (!state.sharing) {
-    const ok = await startSharing();
+    const ok = await startSharing(source || "main");
     if (!ok) return;
   }
   if (state.paused) { say("We're paused, so I can't see your screen. Press Resume, then ask again.", { speak: false }); return; }
@@ -1024,13 +1056,17 @@ function makeSnapshot(s, ui) {
     highlight: ui.highlight || null,
     errorChip: ui.errorChip || "", offTrackChip: ui.offTrackChip || "",
     voiceListening: !!ui.voiceListening, voiceSupported: ui.voiceSupported !== false,
+    voicePhase: ui.voicePhase || (ui.voiceListening ? "listening" : "idle"),
+    voiceText: ui.voiceText || "", voiceTranscript: ui.voiceTranscript || "",
+    voiceLabel: ui.voicePhase === "starting" ? "● Starting mic… tap to cancel"
+      : ui.voiceListening ? "● Listening… tap to stop" : "🎙 Talk",
     recapCount: ui.recapCount || 0,
     watcherState: ui.watcherState || "idle", watcherText: ui.watcherText || "",
     watchPulse: !!ui.watchPulse,
     nextLabel: ui.retryAvailable ? "↻ Retry" : "I did it — Next →",
     nextDisabled: !!s.busy || !s.guiding,
     stopGuideDisabled: !s.guiding,
-    previewEmpty: !s.sharing,
+    previewEmpty: !s.sharing, shareText: ui.shareText || "",
   };
 }
 function highlightPercent(h) {
@@ -1055,7 +1091,7 @@ function normalizePanelAction(action, payload) {
     case "speak": return { action, speak: !!p.speak };
     case "voice": return { action, transcript: String(p.transcript || "").trim().slice(0, 500) };
     case "share": case "pause": case "stop": case "hello": case "panel-closed":
-    case "stuck": case "recap": case "next": case "stop-guide": case "tick":
+    case "stuck": case "recap": case "next": case "stop-guide": case "tick": case "talk":
       return { action };
     default: return null;
   }
@@ -1276,6 +1312,44 @@ function speechRecognitionCtor(win) {
   if (!win) return null;
   return win.SpeechRecognition || win.webkitSpeechRecognition || null;
 }
+function voiceErrorMessage(code) {
+  switch (String(code || "")) {
+    case "not-allowed": case "service-not-allowed":
+    case "NotAllowedError": case "SecurityError":
+      return "Mic blocked — click the mic icon in Chrome's address bar on the Live Coach tab and choose Allow, then tap Talk again.";
+    case "no-speech":
+      return "No speech heard — tap Talk and say your goal, e.g. \u201cwalk me through these settings\u201d.";
+    case "audio-capture": case "NotFoundError": case "NotReadableError":
+      return "No microphone found, or another app is using it — check your mic, then tap Talk again.";
+    case "network":
+      return "Speech service couldn't connect — check your internet, then tap Talk again, or type instead.";
+    case "aborted":
+      return "Listening stopped — tap Talk to try again.";
+    case "unsupported":
+      return "Voice input isn't supported in this browser — Chrome or Edge support it. Typing in the floating coach still works.";
+    default:
+      return "Voice recognition hiccup (" + (code || "unknown") + ") — tap Talk to try again, or type instead.";
+  }
+}
+
+function shareErrorMessage(err, source) {
+  const name = err && err.name ? err.name : "";
+  const msg = String((err && err.message) || "");
+  if (/gesture|transient activation|user activation/i.test(msg) ||
+      (source === "panel" && (name === "NotAllowedError" || name === "AbortError")))
+    return "Chrome needs the share click in the main tab — click Share screen in the main Live Coach tab (I brought it to the front), then pick a Window.";
+  if (name === "NotAllowedError" || name === "AbortError")
+    return "Sharing was cancelled or denied — nothing was captured. Press Share screen and pick a Window; if Chrome blocked it, click the site-settings icon in the address bar and allow screen sharing.";
+  if (name === "NotFoundError" || name === "NotReadableError")
+    return "No shareable window/screen was found — open the app you want help with, then press Share screen again.";
+  if (name === "NotSupportedError" || name === "TypeError")
+    return "This browser refused the share options — try Chrome or Edge on desktop, then press Share screen again.";
+  return "Could not start sharing (" + (name || "unknown error") + ") — press Share screen to try again, or use Chrome/Edge on desktop.";
+}
+function isShareOptionsError(err) {
+  return !!err && ["TypeError", "NotSupportedError", "OverconstrainedError",
+                    "InvalidStateError"].includes(err.name);
+}
 
 /* ---- v5 I'm-stuck crop geometry (pure) ----
    Crop = frame/zoom window centred on the last highlight (or frame
@@ -1452,11 +1526,13 @@ function panelSnapshot() {
     targetLabel: state.targetLabel, highlight: state.highlight,
     errorChip: errorChipText(state.lastError),
     offTrackChip: offTrackChipText(state.lastOffTrack),
-    voiceListening: state.voiceListening,
+    voiceListening: state.voiceListening, voicePhase: state.voicePhase,
+    voiceText: state.voiceText, voiceTranscript: state.voiceTranscript,
     voiceSupported: !!speechRecognitionCtor(window),
     recapCount: state.recap.length,
     watcherState: state.watcherState, watcherText: state.watcherText,
     watchPulse: state.watchPulse, retryAvailable: state.retryAvailable,
+    shareText: state.shareStatus,
   });
 }
 function renderPanelRefs(refs, snap) {
@@ -1472,12 +1548,17 @@ function renderPanelRefs(refs, snap) {
   refs.thinking.hidden = !snap.busy;
   if (snap.reply) refs.reply.textContent = snap.reply;
   refs.guideStatus.textContent = snap.guideStatus;
-  if (doc.activeElement !== refs.goal) refs.goal.value = snap.goal;
+  if (refs.goal) {
+    // Live transcript streams into the goal box while listening; the
+    // snapshot goal takes over again once the command routes.
+    if (snap.voiceListening && snap.voiceTranscript) refs.goal.value = snap.voiceTranscript;
+    else if (doc.activeElement !== refs.goal) refs.goal.value = snap.goal;
+  }
   refs.guide.textContent = snap.guiding ? "Stop guiding" : "Start guiding";
   refs.share.disabled = false;
   refs.pause.disabled = !snap.sharing;
   refs.pause.textContent = snap.paused ? "Resume" : "Pause";
-  refs.stop.disabled = !snap.sharing;
+  if (refs.stop) refs.stop.disabled = !snap.sharing; // no stop btn in v6 panel markup
   if (doc.activeElement !== refs.speak) refs.speak.checked = snap.speak;
   if (refs.errorChip) { refs.errorChip.hidden = !snap.errorChip; refs.errorChip.textContent = snap.errorChip || ""; }
   if (refs.offTrackChip) { refs.offTrackChip.hidden = !snap.offTrackChip; refs.offTrackChip.textContent = snap.offTrackChip || ""; }
@@ -1485,7 +1566,7 @@ function renderPanelRefs(refs, snap) {
   if (refs.mic) {
     refs.mic.classList.toggle("listening", !!snap.voiceListening);
     refs.mic.setAttribute("aria-pressed", snap.voiceListening ? "true" : "false");
-    refs.mic.textContent = snap.voiceListening ? "● Listening… tap to stop" : "🎙 Talk";
+    refs.mic.textContent = snap.voiceLabel || (snap.voiceListening ? "● Listening… tap to stop" : "🎙 Talk");
   }
   if (refs.stuck) refs.stuck.disabled = !!snap.busy;
   if (refs.next) { refs.next.disabled = !!snap.nextDisabled; refs.next.textContent = snap.nextLabel || "I did it — Next →"; }
@@ -1494,6 +1575,8 @@ function renderPanelRefs(refs, snap) {
   if (refs.watchText) refs.watchText.textContent = snap.watcherText || "";
   if (refs.share) refs.share.textContent = snap.sharing ? "Stop share" : "Share screen";
   if (refs.recap) refs.recap.textContent = "Recap" + (snap.recapCount ? " (" + snap.recapCount + ")" : "");
+  if (refs.voiceTranscript) refs.voiceTranscript.textContent = snap.voiceText || "";
+  if (refs.note && snap.shareText) refs.note.textContent = snap.shareText;
   if (refs.voiceNote && snap.voiceSupported === false)
     refs.voiceNote.textContent = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works, and the browser's speech service may process audio when voice is used; audio is never sent to Gemini.";
   renderPanelPreview(refs, snap);
@@ -1598,9 +1681,9 @@ function handlePanelAction(rawAction, payload) {
   if (!a) return;
   if (a.action === "guide") {
     if (state.guiding) stopGuiding();
-    else { startGuiding(a.goal || ""); }
+    else { startGuiding(a.goal || "", "panel"); }
   } else if (a.action === "ask") {
-    manualAsk(a.question || "What should I click next?");
+    manualAsk(a.question || "What should I click next?", "panel");
   } else if (a.action === "next") {
     forceNextStep();
   } else if (a.action === "stop-guide") {
@@ -1610,7 +1693,7 @@ function handlePanelAction(rawAction, payload) {
     return; // ticks must not flood syncPanel
   } else if (a.action === "share") {
     if (state.sharing) stopSharing("Sharing stopped from the floating panel. Stream cleared, nothing stored.");
-    else startSharing();
+    else startSharing("panel");
   } else if (a.action === "pause") {
     togglePause();
   } else if (a.action === "stop") {
@@ -1618,9 +1701,11 @@ function handlePanelAction(rawAction, payload) {
   } else if (a.action === "speak") {
     setSpeak(a.speak);
   } else if (a.action === "stuck") {
-    imStuck();
+    imStuck("panel");
   } else if (a.action === "recap") {
     focusRecap();
+  } else if (a.action === "talk") {
+    toggleVoice(); // recognition always runs on THIS main page
   } else if (a.action === "voice") {
     routeVoiceTranscript(a.transcript);
   } else if (a.action === "panel-closed") {
@@ -1635,23 +1720,28 @@ function onPanelMessage(e) {
   if (d.type === "livecoach-action") handlePanelAction(d.action, d);
 }
 function wirePanelRefs(refs) {
-  refs.goalForm.addEventListener("submit", (e) => {
+  // Every ref guarded: the v6 panel markup has no data-fp="stop" button
+  // (Share toggles to Stop share), and an unguarded refs.stop here threw
+  // mid-wiring — Speak/Talk/Stuck/Next/Stop-guiding/Recap never got
+  // listeners in the PiP panel, so Talk looked dead. That was the bug.
+  const on = (el, ev, fn) => { if (el) el.addEventListener(ev, fn); };
+  on(refs.goalForm, "submit", (e) => {
     e.preventDefault(); handlePanelAction("guide", { goal: refs.goal.value });
   });
-  refs.askForm.addEventListener("submit", (e) => {
+  on(refs.askForm, "submit", (e) => {
     e.preventDefault();
     const q = refs.ask.value.trim(); refs.ask.value = "";
     handlePanelAction("ask", { question: q });
   });
-  refs.share.addEventListener("click", () => handlePanelAction("share"));
-  refs.pause.addEventListener("click", () => handlePanelAction("pause"));
-  refs.stop.addEventListener("click", () => handlePanelAction("stop"));
-  refs.speak.addEventListener("change", () => handlePanelAction("speak", { speak: refs.speak.checked }));
-  if (refs.mic) refs.mic.addEventListener("click", () => toggleVoice());
-  if (refs.stuck) refs.stuck.addEventListener("click", () => handlePanelAction("stuck"));
-  if (refs.next) refs.next.addEventListener("click", () => handlePanelAction("next"));
-  if (refs.stopGuide) refs.stopGuide.addEventListener("click", () => handlePanelAction("stop-guide"));
-  if (refs.recap) refs.recap.addEventListener("click", () => handlePanelAction("recap"));
+  on(refs.share, "click", () => handlePanelAction("share"));
+  on(refs.pause, "click", () => handlePanelAction("pause"));
+  on(refs.stop, "click", () => handlePanelAction("stop"));
+  on(refs.speak, "change", () => handlePanelAction("speak", { speak: refs.speak.checked }));
+  on(refs.mic, "click", () => handlePanelAction("talk"));
+  on(refs.stuck, "click", () => handlePanelAction("stuck"));
+  on(refs.next, "click", () => handlePanelAction("next"));
+  on(refs.stopGuide, "click", () => handlePanelAction("stop-guide"));
+  on(refs.recap, "click", () => handlePanelAction("recap"));
 }
 async function openPipPanel() {
   const win = await window.documentPictureInPicture.requestWindow({ width: 440, height: 780 });
@@ -1689,7 +1779,7 @@ async function openPipPanel() {
   return true;
 }
 function openPopupPanel() {
-  popupWin = window.open("panel.html?v=20261227b", "liveCoachPanel", "popup,width=440,height=720");
+  popupWin = window.open("panel.html?v=20261227c", "liveCoachPanel", "popup,width=440,height=720");
   if (!popupWin) {
     popupWin = null;
     els.floatBtn.classList.add("attention");
@@ -1898,10 +1988,10 @@ function clearRecap() {
 
 /* I'm stuck: zoomed crop around the last highlight (masked frame) +
    goal/history -> simpler, smaller step, never the same words. */
-async function imStuck() {
+async function imStuck(source) {
   if (state.busy) return;
   if (!state.sharing) {
-    const ok = await startSharing();
+    const ok = await startSharing(source || "main");
     if (!ok) { say("Share your screen first, then press I'm stuck and I'll zoom in and find a smaller step.", { speak: false }); return; }
   }
   if (state.paused) { say("We're paused, so I can't see your screen. Press Resume, then I'm stuck.", { speak: false }); return; }
@@ -1957,42 +2047,92 @@ async function imStuck() {
    speech service may process the audio; only text reaches this page
    and audio is never sent to Gemini. */
 let recognition = null;
+let voiceSeq = 0;          // invalidates stale async starts/handlers
+let micPermissionChecked = false;
+function setVoiceText(text) {
+  state.voiceText = text || "";
+  if (els.voiceTranscript) els.voiceTranscript.textContent = state.voiceText;
+  if (pipRefs && pipRefs.voiceTranscript) pipRefs.voiceTranscript.textContent = state.voiceText;
+}
 function setVoiceTranscript(text, interim) {
   state.voiceTranscript = text || "";
-  const label = text ? (interim ? "Listening: " : "Heard: ") + "“" + text + "”" : "";
-  if (els.voiceTranscript) els.voiceTranscript.textContent = label;
-  if (pipRefs && pipRefs.voiceTranscript) pipRefs.voiceTranscript.textContent = label;
+  setVoiceText(text ? (interim ? "Listening: " : "Heard: ") + "\u201c" + text + "\u201d" : "");
+  syncPanel(); // stream interim/final + goal-box transcript to popup/PiP
 }
 function updateMicButtons() {
   if (!els.micBtn) return;
   els.micBtn.classList.toggle("listening", state.voiceListening);
   els.micBtn.setAttribute("aria-pressed", state.voiceListening ? "true" : "false");
-  els.micBtn.textContent = state.voiceListening ? "● Listening… tap to stop" : "🎙 Talk";
+  els.micBtn.textContent = state.voicePhase === "starting"
+    ? "● Starting mic… tap to cancel"
+    : state.voiceListening ? "● Listening… tap to stop" : "🎙 Talk";
 }
-function voiceUnsupported() {
-  const msg = "Voice input isn't supported in this browser — Chrome or Edge support it. Typing in the floating coach still works.";
-  if (els.voiceTranscript) els.voiceTranscript.textContent = msg;
-  if (pipRefs && pipRefs.voiceTranscript) pipRefs.voiceTranscript.textContent = msg;
-  log(msg);
-}
-function stopVoice() {
-  if (recognition) { try { recognition.stop(); } catch (_) {} }
-  state.voiceListening = false;
+function setVoicePhase(phase) {
+  state.voicePhase = phase;
+  state.voiceListening = phase !== "idle";
   updateMicButtons();
   syncPanel();
 }
-function toggleVoice() {
+function voiceUnsupported() {
+  const msg = voiceErrorMessage("unsupported");
+  setVoiceText(msg);
+  log(msg);
+  syncPanel();
+}
+function stopVoice() {
+  // Tap-again stop. A final transcript already captured still routes
+  // from onend; cancelling during mic start just aborts the start.
+  if (state.voicePhase === "starting") voiceSeq++;
+  if (recognition) { if (recognition._lcStop) recognition._lcStop(); try { recognition.stop(); } catch (_) {} }
+  if (state.voicePhase === "starting") {
+    setVoicePhase("idle");
+    setVoiceText("Listening cancelled — tap Talk to try again.");
+    syncPanel();
+  }
+}
+async function toggleVoice() {
   if (state.voiceListening) { stopVoice(); return; }
   const Ctor = speechRecognitionCtor(window);
   if (!Ctor) { voiceUnsupported(); return; }
   if ("speechSynthesis" in window) speechSynthesis.cancel(); // barge-in
+  const seq = ++voiceSeq;
+  setVoicePhase("starting");
+  setVoiceText("Starting microphone… if Chrome asks, allow mic access on the Live Coach tab.");
+  syncPanel();
+  // Pre-flight on first Talk: trigger the mic permission prompt in the
+  // main-page context (recognition also runs here, never in the PiP /
+  // popup), then release the mic immediately.
+  if (!micPermissionChecked && navigator.mediaDevices &&
+      typeof navigator.mediaDevices.getUserMedia === "function") {
+    try {
+      const micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      micStream.getTracks().forEach((t) => t.stop());
+      micPermissionChecked = true;
+    } catch (err) {
+      if (seq !== voiceSeq) return;
+      setVoicePhase("idle");
+      const msg = voiceErrorMessage(err && err.name);
+      setVoiceText(msg); log(msg); syncPanel();
+      return;
+    }
+  }
+  if (seq !== voiceSeq) return; // cancelled while permission was pending
   recognition = new Ctor();
   recognition.lang = navigator.language || "en-US";
   recognition.interimResults = true;
   recognition.continuous = false;
   recognition.maxAlternatives = 1;
-  let finalText = "";
+  let finalText = "", hadError = false, userStopped = false;
+  recognition._lcStop = () => { userStopped = true; };
+  recognition.onstart = () => {
+    if (seq !== voiceSeq) return;
+    setVoicePhase("listening");
+    if (!state.voiceTranscript)
+      setVoiceText("Listening… say \u201cwalk me through …\u201d or ask a question.");
+    syncPanel();
+  };
   recognition.onresult = (e) => {
+    if (seq !== voiceSeq) return;
     let interim = "";
     for (let i = e.resultIndex; i < e.results.length; i++) {
       const t = e.results[i][0].transcript;
@@ -2001,34 +2141,34 @@ function toggleVoice() {
     setVoiceTranscript((finalText + interim).trim(), !finalText);
   };
   recognition.onerror = (e) => {
-    const msg = e.error === "not-allowed" || e.error === "service-not-allowed"
-      ? "Microphone blocked — allow mic access for this site in the browser, then tap Talk again."
-      : e.error === "no-speech"
-        ? "I didn't hear anything — tap Talk and say your goal, e.g. “walk me through these settings”."
-        : "Voice recognition hiccup (" + (e.error || "unknown") + ") — tap Talk to try again, or type instead.";
-    if (els.voiceTranscript) els.voiceTranscript.textContent = msg;
-    if (pipRefs && pipRefs.voiceTranscript) pipRefs.voiceTranscript.textContent = msg;
+    if (seq !== voiceSeq) return;
+    hadError = true;
+    const msg = voiceErrorMessage(e.error);
+    setVoiceText(msg);
     log(msg);
+    syncPanel(); // exact error reaches the floating panel, never silent
   };
   recognition.onend = () => {
-    state.voiceListening = false;
-    updateMicButtons();
-    syncPanel();
+    if (seq !== voiceSeq) return;
+    recognition = null;
+    setVoicePhase("idle");
     const text = finalText.trim();
-    if (text) routeVoiceTranscript(text);
+    if (text) { routeVoiceTranscript(text); return; }
+    if (!hadError)
+      setVoiceText(userStopped
+        ? "Stopped listening — tap Talk to try again."
+        : voiceErrorMessage("no-speech"));
+    syncPanel();
   };
   try {
     recognition.start();
-    state.voiceListening = true;
-    setVoiceTranscript("", true);
-    if (els.voiceTranscript) els.voiceTranscript.textContent = "Listening… say “walk me through …” or ask a question.";
-    if (pipRefs && pipRefs.voiceTranscript) pipRefs.voiceTranscript.textContent = "Listening… say “walk me through …” or ask a question.";
-  } catch (_) {
-    state.voiceListening = false;
-    voiceUnsupported();
+  } catch (err) {
+    if (seq !== voiceSeq) return;
+    recognition = null;
+    setVoicePhase("idle");
+    const msg = voiceErrorMessage(err && (err.name || err.message));
+    setVoiceText(msg); log(msg); syncPanel();
   }
-  updateMicButtons();
-  syncPanel();
 }
 function routeVoiceTranscript(text) {
   const cmd = parseVoiceCommand(text);
@@ -2039,9 +2179,9 @@ function routeVoiceTranscript(text) {
       return;
     }
     log("Voice goal: “" + cmd.goal + "” — starting guidance.");
-    startGuiding(cmd.goal);
+    startGuiding(cmd.goal, "panel");
   } else if (cmd.type === "ask") {
-    manualAsk(cmd.question);
+    manualAsk(cmd.question, "panel");
   } else if (cmd.type === "stop") {
     stopGuiding();
     say("Guiding stopped. Sharing stays on until you press Stop.", { speak: false });
@@ -2050,7 +2190,7 @@ function routeVoiceTranscript(text) {
   } else if (cmd.type === "resume") {
     if (state.sharing && state.paused) togglePause();
   } else if (cmd.type === "stuck") {
-    imStuck();
+    imStuck("panel");
   }
 }
 
@@ -2106,7 +2246,7 @@ async function testKey() {
 }
 
 /* ---------------- wiring ---------------- */
-els.shareBtn.addEventListener("click", startSharing);
+els.shareBtn.addEventListener("click", () => startSharing("main"));
 els.pauseBtn.addEventListener("click", togglePause);
 els.stopBtn.addEventListener("click", () => stopSharing("Sharing stopped. Stream cleared, nothing stored."));
 function setSpeak(on) {
@@ -2118,7 +2258,7 @@ function setSpeak(on) {
 els.speakToggle.addEventListener("change", () => setSpeak(els.speakToggle.checked));
 els.floatBtn.addEventListener("click", () => toggleFloatingPanel());
 if (els.micBtn) els.micBtn.addEventListener("click", toggleVoice);
-if (els.stuckBtn) els.stuckBtn.addEventListener("click", imStuck);
+if (els.stuckBtn) els.stuckBtn.addEventListener("click", () => imStuck("main"));
 if (els.nextBtn) els.nextBtn.addEventListener("click", forceNextStep);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) tickWatcher("visible"); });
 if (els.recapBtn) els.recapBtn.addEventListener("click", focusRecap);

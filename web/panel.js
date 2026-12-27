@@ -8,11 +8,12 @@
    already masked by the main page (coach UI painted over) so an
    entire-screen share can't mirror-loop. Holds no API key
    and makes no network calls of its own.
-   v5: mic button runs Web Speech recognition in THIS popup (interim
-   transcript shown here; final transcript sent to the main page, which
-   routes it to the same goal/Ask state), I'm-stuck + Recap buttons,
-   error/off-track chips from the snapshot. The browser's speech
-   service may process audio; only transcript text crosses windows. */
+   v7: Talk delegates to the MAIN page (recognition + mic permission
+   live there, never in this popup/PiP); interim/final transcript,
+   listening state and exact errors stream back in snapshots.
+   I'm-stuck + Recap buttons, error/off-track chips from the snapshot.
+   The browser's speech service may process audio; only transcript
+   text crosses windows. */
 
 const root = document.getElementById("floatPanel");
 const fp = {};
@@ -29,85 +30,44 @@ function send(action, payload) {
   }
 }
 
-fp.goalForm.addEventListener("submit", (e) => {
+const on = (el, ev, fn) => { if (el) el.addEventListener(ev, fn); };
+on(fp.goalForm, "submit", (e) => {
   e.preventDefault();
   send("guide", { goal: fp.goal.value });
 });
-fp.askForm.addEventListener("submit", (e) => {
+on(fp.askForm, "submit", (e) => {
   e.preventDefault();
   const q = fp.ask.value.trim();
   fp.ask.value = "";
   send("ask", { question: q });
 });
-fp.share.addEventListener("click", () => send("share"));
-fp.pause.addEventListener("click", () => send("pause"));
-if (fp.next) fp.next.addEventListener("click", () => send("next"));
-if (fp.stopGuide) fp.stopGuide.addEventListener("click", () => send("stop-guide"));
+on(fp.share, "click", () => {
+  if (fp.note && fp.share.textContent !== "Stop share")
+    fp.note.textContent = "Opening the share picker from the main Live Coach tab… if nothing appears, click Share screen there.";
+  send("share");
+});
+on(fp.pause, "click", () => send("pause"));
+on(fp.next, "click", () => send("next"));
+on(fp.stopGuide, "click", () => send("stop-guide"));
 /* Watcher ticks from this (visible) popup keep guidance alive while
    the main tab is hidden behind the user's app. */
 setInterval(() => send("tick"), 500);
-fp.speak.addEventListener("change", () => send("speak", { speak: fp.speak.checked }));
-if (fp.stuck) fp.stuck.addEventListener("click", () => send("stuck"));
-if (fp.recap) fp.recap.addEventListener("click", () => send("recap"));
+on(fp.speak, "change", () => send("speak", { speak: fp.speak.checked }));
+on(fp.stuck, "click", () => send("stuck"));
+on(fp.recap, "click", () => send("recap"));
 
-/* Voice-in (popup): recognition runs here so the mic prompt belongs to
-   the window the user tapped; the final transcript goes to the main
-   page. Graceful message where SpeechRecognition is unavailable. */
-let panelRecognition = null, panelListening = false;
-function setPanelMic(listening) {
-  panelListening = listening;
-  if (!fp.mic) return;
-  fp.mic.classList.toggle("listening", listening);
-  fp.mic.setAttribute("aria-pressed", listening ? "true" : "false");
-  fp.mic.textContent = listening ? "● Listening… tap to stop" : "🎙 Talk";
-}
-function panelVoiceUnsupported() {
-  const msg = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works.";
-  if (fp.voiceTranscript) fp.voiceTranscript.textContent = msg;
-}
-if (fp.mic) fp.mic.addEventListener("click", () => {
-  if (panelListening && panelRecognition) { try { panelRecognition.stop(); } catch (_) {} return; }
-  const Ctor = window.SpeechRecognition || window.webkitSpeechRecognition || null;
-  if (!Ctor) { panelVoiceUnsupported(); return; }
-  panelRecognition = new Ctor();
-  panelRecognition.lang = navigator.language || "en-US";
-  panelRecognition.interimResults = true;
-  panelRecognition.continuous = false;
-  panelRecognition.maxAlternatives = 1;
-  let finalText = "";
-  panelRecognition.onresult = (e) => {
-    let interim = "";
-    for (let i = e.resultIndex; i < e.results.length; i++) {
-      const t = e.results[i][0].transcript;
-      if (e.results[i].isFinal) finalText += t; else interim += t;
-    }
-    if (fp.voiceTranscript)
-      fp.voiceTranscript.textContent = "Listening: “" + (finalText + interim).trim() + "”";
-  };
-  panelRecognition.onerror = (e) => {
-    if (fp.voiceTranscript) fp.voiceTranscript.textContent =
-      e.error === "not-allowed" || e.error === "service-not-allowed"
-        ? "Microphone blocked — allow mic access for this site, then tap Talk again."
-        : e.error === "no-speech"
-          ? "I didn't hear anything — tap Talk and say your goal."
-          : "Voice recognition hiccup (" + (e.error || "unknown") + ") — tap Talk to try again, or type instead.";
-  };
-  panelRecognition.onend = () => {
-    setPanelMic(false);
-    const text = finalText.trim();
-    if (text) {
-      if (fp.voiceTranscript) fp.voiceTranscript.textContent = "Heard: “" + text + "”";
-      send("voice", { transcript: text });
-    }
-  };
-  try {
-    panelRecognition.start();
-    setPanelMic(true);
-    if (fp.voiceTranscript) fp.voiceTranscript.textContent = "Listening… say “walk me through …” or ask a question.";
-  } catch (_) { setPanelMic(false); panelVoiceUnsupported(); }
+/* Voice-in (popup): Talk is delegated to the main page — recognition
+   and the mic permission prompt belong to the opener, which streams
+   listening state, interim/final transcript and exact errors back in
+   snapshots (render() below). Running recognition in this popup was
+   unreliable and could fail silently. */
+on(fp.mic, "click", () => {
+  // Immediate feedback; the next snapshot confirms starting/listening
+  // or carries the exact error. Never a silent dead button.
+  if (fp.voiceTranscript && !fp.mic.classList.contains("listening"))
+    fp.voiceTranscript.textContent = "Starting microphone on the Live Coach tab…";
+  send("talk");
 });
-if (!(window.SpeechRecognition || window.webkitSpeechRecognition) && fp.voiceNote)
-  fp.voiceNote.textContent = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works, and the browser's speech service may process audio when voice is used; audio is never sent to Gemini.";
 
 /*PURE-BEGIN*/
 function highlightPercent(h) {
@@ -192,6 +152,19 @@ function render(s) {
   if (fp.alertChips) fp.alertChips.hidden = !(s.errorChip || s.offTrackChip);
   if (fp.stuck) fp.stuck.disabled = !!s.busy;
   if (fp.recap) fp.recap.textContent = "Recap" + (s.recapCount ? " (" + s.recapCount + ")" : "");
+  if (fp.mic) {
+    fp.mic.classList.toggle("listening", !!s.voiceListening);
+    fp.mic.setAttribute("aria-pressed", s.voiceListening ? "true" : "false");
+    fp.mic.textContent = s.voiceLabel ||
+      (s.voiceListening ? "● Listening… tap to stop" : "🎙 Talk");
+  }
+  if (fp.voiceTranscript && typeof s.voiceText === "string")
+    fp.voiceTranscript.textContent = s.voiceText;
+  if (fp.goal && s.voiceListening && s.voiceTranscript)
+    fp.goal.value = s.voiceTranscript; // live transcript in the goal box
+  if (fp.note && s.shareText) fp.note.textContent = s.shareText;
+  if (fp.voiceNote && s.voiceSupported === false)
+    fp.voiceNote.textContent = "Voice input isn't supported in this browser — Chrome/Edge support it. Typing still works, and the browser's speech service may process audio when voice is used; audio is never sent to Gemini.";
   renderPreview(s);
 }
 
